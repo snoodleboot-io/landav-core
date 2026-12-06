@@ -316,7 +316,8 @@ fn analyse(
                         analysed: &mut analysed,
                         contracts_failed: &mut contracts_failed,
                     },
-                    bounds.then_some(&mut report),
+                    &mut report,
+                    bounds,
                     collected.as_mut(),
                 ) {
                     walk.problems.push(problem);
@@ -1053,7 +1054,8 @@ fn accumulate<W: std::io::Write>(
     text: &str,
     believed: &Believed<'_>,
     counts: &mut Counts<'_>,
-    mut bounds: Option<&mut Report<W>>,
+    report: &mut Report<W>,
+    show_bounds: bool,
     mut collected: Option<&mut machine::Collector>,
 ) -> Result<(), ToolError> {
     let lower = |siblings: Option<&landav_python::Siblings>| {
@@ -1100,7 +1102,7 @@ fn accumulate<W: std::io::Write>(
         if derived.as_ref().is_some_and(|cost| cost.bound().is_some()) {
             *counts.analysed += 1;
         }
-        if let Some(report) = bounds.as_deref_mut() {
+        if show_bounds {
             report.line(format_args!(
                 "{}",
                 describe_bound(
@@ -1122,8 +1124,22 @@ fn accumulate<W: std::io::Write>(
                 derived.as_ref().and_then(landav_engine::TripCount::bound),
                 matches!(derived, Some(landav_engine::TripCount::Partial { .. })),
             );
+            // Printed whatever `--bounds` said and whatever the output
+            // format is: the author declared this bound, so the run owes them
+            // a sentence about it rather than only an exit code.
             if verdict.fails() {
                 *counts.contracts_failed += 1;
+                let at = function.location();
+                report.line(format_args!(
+                    "{}:{}:{}: contract {}: `@cost(\"{}\")` on {}: {}",
+                    at.file().display(),
+                    at.line(),
+                    at.column(),
+                    verdict.tag(),
+                    declaration.text(),
+                    function.name(),
+                    verdict.detail().unwrap_or("no detail"),
+                ));
             }
             verdict
         });

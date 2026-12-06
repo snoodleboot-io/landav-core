@@ -176,6 +176,28 @@ fn a_declaration_on_an_underivable_function_fails_closed() {
 }
 
 #[test]
+fn a_text_run_says_why_the_contract_failed() {
+    // Arrange — the author declared this bound, so the run owes them a
+    // sentence about it and not only an exit code.
+    let project = Project::new().unwrap();
+    let target = project
+        .write(
+            "quadratic.py",
+            "@cost(\"n\")\ndef pairs(n: int) -> int:\n    total = 0\n    for _ in range(n):\n        for _ in range(n):\n            total += 1\n    return total\n",
+        )
+        .unwrap();
+
+    // Act — no `--json`, and no `--bounds` either.
+    let run = project.check(&target, &[]).unwrap();
+
+    // Assert
+    let output = run.output();
+    assert!(output.contains("contract violated"), "{output}");
+    assert!(output.contains("@cost(\"n\")"), "{output}");
+    assert!(output.contains("pairs"), "{output}");
+}
+
+#[test]
 fn a_function_without_a_declaration_carries_no_contract() {
     // Arrange — the absence of the block must mean "nothing was declared" and
     // never "the declaration passed".
