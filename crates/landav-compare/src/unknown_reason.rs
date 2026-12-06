@@ -27,8 +27,51 @@ pub enum UnknownReason {
     /// `2^f` against `2^g` is decided by comparing `f` with `g`, so the
     /// recursion inherits whatever the inner comparison returned. When that is
     /// itself undecided there is nothing further to try.
+    ///
+    /// Also returned for a shape outside the decided fragment: more than one
+    /// exponential on a side over *different* exponents, such as `2^n * 3^m`
+    /// against `2^n`. Deciding that needs the sign of
+    /// `n*log 2 + m*log 3 - n*log 2` as a linear form over independent
+    /// variables, which is a different question from the two this stage
+    /// answers.
     #[error("the exponents of two exponential terms are not themselves comparable")]
     ExponentsUndecided,
+    /// Exponents that are the same growth class but perhaps not the same
+    /// quantity.
+    ///
+    /// `2^n` against `2^(2n)` is `2^n` against `4^n`, so the constant factor
+    /// *inside* an exponent decides the comparison - and a constant factor is
+    /// the one thing this comparator discards everywhere else. The exponents
+    /// come back `Equal` and that equality is not enough, so this refuses
+    /// rather than reading it as equality of the exponentials.
+    ///
+    /// Identical exponents do not reach here: they are compared by their
+    /// bases, exactly.
+    #[error(
+        "two exponentials have exponents of the same growth class but not          provably the same value, and a constant factor in an exponent changes          the class"
+    )]
+    ExponentsOnlyAsymptoticallyEqual,
+    /// Unequal exponentials beside unequal polynomial or logarithmic factors.
+    ///
+    /// `3^n` against `2^n * n` is decided - the exponential gain outruns the
+    /// polynomial deficit, because both are in `n`. `3^n` against `2^n * m` is
+    /// not: at `m = 1` the left wins and at `n = 1` the right does, so they
+    /// are incomparable. Telling those apart needs the exponent's variables
+    /// checked against the cofactor's, which this stage does not do, so it
+    /// decides unequal exponentials only when the rest of the two monomials
+    /// matches.
+    #[error(
+        "two exponentials differ and so do the factors beside them, which this          release decides only when the factors agree"
+    )]
+    ExponentialCofactorDiffers,
+    /// Bases too large to multiply out exactly.
+    ///
+    /// Comparing `prod b^k` against `prod b'^k'` is an integer comparison, and
+    /// an exact one: floating-point logarithms would make the answer depend on
+    /// rounding. A product that overflows `u128` therefore refuses rather than
+    /// being approximated.
+    #[error("the combined bases of two exponential terms are too large to compare exactly")]
+    ExponentialMagnitudeOverflow,
     /// A `log` whose argument is not a bare variable.
     ///
     /// Expansion normalises a logarithm until its argument is one - see

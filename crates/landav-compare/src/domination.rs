@@ -47,7 +47,7 @@ pub fn compare_with(left: &Bound, right: &Bound, budget: ExpansionBudget) -> Com
         (Err(why), _) | (_, Err(why)) => return Comparison::Unknown(why),
     };
 
-    compare_expanded(&left, &right)
+    compare_expanded(&left, &right, budget)
 }
 
 /// `true` iff the bound carries `omega` anywhere.
@@ -78,12 +78,12 @@ fn is_top(bound: &Bound) -> bool {
 /// neither way is incomparability - with the uncovered monomials on each side
 /// serving as the witness, which is why [`Witness`] needed no extra work to
 /// compute.
-fn compare_expanded(left: &Expanded, right: &Expanded) -> Comparison {
-    let right_uncovered = match uncovered(right, left) {
+fn compare_expanded(left: &Expanded, right: &Expanded, budget: ExpansionBudget) -> Comparison {
+    let right_uncovered = match uncovered(right, left, budget) {
         Ok(uncovered) => uncovered,
         Err(why) => return Comparison::Unknown(why),
     };
-    let left_uncovered = match uncovered(left, right) {
+    let left_uncovered = match uncovered(left, right, budget) {
         Ok(uncovered) => uncovered,
         Err(why) => return Comparison::Unknown(why),
     };
@@ -109,6 +109,7 @@ fn compare_expanded(left: &Expanded, right: &Expanded) -> Comparison {
 fn uncovered<'a>(
     these: &'a [Monomial],
     those: &[Monomial],
+    budget: ExpansionBudget,
 ) -> Result<Option<&'a Monomial>, UnknownReason> {
     let mut held: Option<UnknownReason> = None;
 
@@ -117,7 +118,7 @@ fn uncovered<'a>(
         let mut undecided: Option<UnknownReason> = None;
 
         for that in those {
-            match that.compare(this) {
+            match that.compare(this, budget) {
                 MonomialOrder::Equal | MonomialOrder::Dominates => {
                     covered = true;
                     break;

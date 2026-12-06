@@ -3,6 +3,8 @@
 use std::collections::BTreeMap;
 
 use crate::atom::Atom;
+use crate::canonical_key::CanonicalKey;
+use crate::expansion_budget::ExpansionBudget;
 use crate::hardy_level::HardyLevel;
 use crate::monomial_order::MonomialOrder;
 use crate::unknown_reason::UnknownReason;
@@ -86,16 +88,15 @@ impl Monomial {
     ///    variable degree is equal, where they are the whole difference:
     ///    `n log n` against `n`.
     ///
-    /// # Where it refuses
+    /// # Unequal exponentials
     ///
-    /// An exponential is decided only when both sides carry **the same**
-    /// exponential factors. `2^n * n` against `2^n` is then the polynomial
-    /// question that is left, and useful. `2^n` against `3^n` is not: the
-    /// bases differ, the right answer is that `3^n` dominates, and neither a
-    /// componentwise test nor a stratum test produces it - a componentwise
-    /// test would call them incomparable, which is a false claim rather than a
-    /// missing one. So unequal exponentials refuse, and the general case is a
-    /// follow-up rather than a guess.
+    /// Exponentials are *not* compared componentwise, because they are not
+    /// independent of each other in the way distinct variables are: `4^n` is
+    /// `2^n * 2^n`, so a componentwise test over `Exp` atoms would call them
+    /// incomparable. [`compare_exponentials`] decides them arithmetically
+    /// instead, and only once the factors beside them agree - see
+    /// [`UnknownReason::ExponentialCofactorDiffers`] for why that condition is
+    /// there.
     ///
     /// Steps 2 and 3 treat distinct atoms as **independent**, which is what
     /// makes a componentwise comparison sound. That holds for distinct
@@ -110,7 +111,7 @@ impl Monomial {
     /// check in [`Self::refusal`] is what holds that invariant for a monomial
     /// assembled by hand rather than expanded.
     #[must_use]
-    pub fn compare(&self, other: &Self) -> MonomialOrder {
+    pub fn compare(&self, other: &Self, budget: ExpansionBudget) -> MonomialOrder {
         match self.level().cmp(&other.level()) {
             std::cmp::Ordering::Greater => return MonomialOrder::Dominates,
             std::cmp::Ordering::Less => return MonomialOrder::DominatedBy,
@@ -121,8 +122,22 @@ impl Monomial {
             return MonomialOrder::Undecided(refusal);
         }
 
-        if self.degrees(HardyLevel::Exponential) != other.degrees(HardyLevel::Exponential) {
-            return MonomialOrder::Undecided(UnknownReason::ExponentsUndecided);
+        let mine = self.degrees(HardyLevel::Exponential);
+        let theirs = other.degrees(HardyLevel::Exponential);
+        if mine != theirs {
+            // An unequal exponential pair settles the whole comparison when
+            // nothing else differs, because no polynomial or logarithmic
+            // factor can close an exponential gap. When something else does
+            // differ the gap may be closed - by a factor in a variable the
+            // exponent never mentions - so this refuses instead.
+            if self.degrees(HardyLevel::Polynomial) != other.degrees(HardyLevel::Polynomial)
+                || self.degrees(HardyLevel::Polylog) != other.degrees(HardyLevel::Polylog)
+            {
+                return MonomialOrder::Undecided(
+                    UnknownReason::ExponentialCofactorDiffers,
+                );
+            }
+            return compare_exponentials(&mine, &theirs, budget);
         }
 
         match componentwise(
@@ -176,6 +191,133 @@ impl Monomial {
             },
             _ => None,
         })
+    }
+}
+
+/// Compares the exponential factors of two monomials.
+///
+/// Both maps are non-empty: a monomial with no exponential factor is in a
+/// lower stratum and was settled before this was reached. Every argument also
+/// *grows* - [`crate::expansion`] folds a transcendental over a constant-class
+/// argument into a constant monomial, so a surviving [`Atom::Exp`] has an
+/// argument that tends to infinity. Both facts are load bearing below.
+///
+/// # The two shapes this decides
+///
+/// **One exponent, any number of bases.** `prod bi^(ki*x)` is `(prod bi^ki)^x`,
+/// so two such sides are `P^x` against `Q^x`, and `(P/Q)^x` tends to infinity
+/// exactly when `P > Q`. The comparison is therefore between two integers, and
+/// is exact: `3^n` beats `2^n`, `4^n` beats `3^n`, and `2^n * 2^n` equals
+/// `4^n`. Comparing `k*log b` against `k'*log b'` directly would mean
+/// floating-point logarithms and an answer that depended on rounding.
+///
+/// **One exponential each, different exponents.** `b^(k*x)` against
+/// `b'^(k'*y)` has logarithm `k*x*log b - k'*y*log b'`. When `x` strictly
+/// dominates `y` the first term outgrows the second whatever the bases are,
+/// because both coefficients are positive constants - so the exponents decide
+/// and the bases do not enter. When the exponents are incomparable the
+/// difference is unbounded in both directions, which is incomparability of the
+/// exponentials too.
+///
+/// Anything else refuses. See [`UnknownReason::ExponentsUndecided`].
+fn compare_exponentials(
+    left: &BTreeMap<&Atom, u64>,
+    right: &BTreeMap<&Atom, u64>,
+    budget: ExpansionBudget,
+) -> MonomialOrder {
+    if shared_argument(left, right).is_some() {
+        return match (magnitude(left), magnitude(right)) {
+            (Some(here), Some(there)) => match here.cmp(&there) {
+                std::cmp::Ordering::Greater => MonomialOrder::Dominates,
+                std::cmp::Ordering::Less => MonomialOrder::DominatedBy,
+                // Reached when two different factorisations meet, as `2^n *
+                // 2^n` and `4^n` do. The maps differ, the quantities do not.
+                std::cmp::Ordering::Equal => MonomialOrder::Equal,
+            },
+            _ => MonomialOrder::Undecided(UnknownReason::ExponentialMagnitudeOverflow),
+        };
+    }
+
+    match (sole(left), sole(right)) {
+        (Some(here), Some(there)) => compare_exponents(here, there, budget),
+        _ => MonomialOrder::Undecided(UnknownReason::ExponentsUndecided),
+    }
+}
+
+/// The one argument every exponential on both sides is over, if there is one.
+fn shared_argument<'a>(
+    left: &BTreeMap<&'a Atom, u64>,
+    right: &BTreeMap<&'a Atom, u64>,
+) -> Option<&'a CanonicalKey> {
+    let mut shared: Option<&CanonicalKey> = None;
+    for atom in left.keys().chain(right.keys()) {
+        let Atom::Exp { arg, .. } = atom else {
+            return None;
+        };
+        match shared {
+            None => shared = Some(arg),
+            Some(seen) if seen == arg => {}
+            Some(_) => return None,
+        }
+    }
+    shared
+}
+
+/// `prod base^times` over one side, or `None` on overflow.
+///
+/// `u128` rather than `u64` because a declared `(2^n)^64` is within the
+/// frontend's exponent limit and `2^64` is not a `u64`. Overflow refuses; see
+/// [`UnknownReason::ExponentialMagnitudeOverflow`].
+fn magnitude(degrees: &BTreeMap<&Atom, u64>) -> Option<u128> {
+    let mut product: u128 = 1;
+    for (atom, times) in degrees {
+        let Atom::Exp { base, .. } = atom else {
+            return None;
+        };
+        let power = u128::from(base.get()).checked_pow(u32::try_from(*times).ok()?)?;
+        product = product.checked_mul(power)?;
+    }
+    Some(product)
+}
+
+/// The single exponential factor of a side, if it has exactly one.
+///
+/// The multiplicity is dropped on purpose: this is only used where the
+/// *exponents* decide, and `b^(2x)` against `b'^y` turns on `x` against `y`
+/// whatever the 2 is, because a constant factor cannot bridge a strict
+/// asymptotic gap.
+fn sole<'a>(degrees: &BTreeMap<&'a Atom, u64>) -> Option<&'a CanonicalKey> {
+    let mut found = degrees.keys();
+    let first = found.next()?;
+    if found.next().is_some() {
+        return None;
+    }
+    match first {
+        Atom::Exp { arg, .. } => Some(arg),
+        Atom::Var(_) | Atom::Log { .. } => None,
+    }
+}
+
+/// Compares two exponentials by their exponents.
+fn compare_exponents(
+    left: &CanonicalKey,
+    right: &CanonicalKey,
+    budget: ExpansionBudget,
+) -> MonomialOrder {
+    // The recursion terminates because an argument is a strict subterm of the
+    // bound it came from, and `landav_bound::MAX_DEPTH` caps that chain. The
+    // caller's budget is threaded through rather than defaulted: a caller who
+    // asked for a small expansion did not ask for an unbounded one here.
+    match crate::domination::compare_with(left.bound(), right.bound(), budget) {
+        crate::Comparison::Dominates => MonomialOrder::Dominates,
+        crate::Comparison::DominatedBy => MonomialOrder::DominatedBy,
+        crate::Comparison::Incomparable(_) => MonomialOrder::Incomparable,
+        // Same growth class is not the same quantity, and here the difference
+        // matters: `2^n` against `2^(2n)` is `2^n` against `4^n`.
+        crate::Comparison::Equal => {
+            MonomialOrder::Undecided(UnknownReason::ExponentsOnlyAsymptoticallyEqual)
+        }
+        crate::Comparison::Unknown(why) => MonomialOrder::Undecided(why),
     }
 }
 
