@@ -1082,6 +1082,7 @@ fn lower_function(
 
     let overridden_in_module = facts.overridden.contains(&name);
     let collection_fields = translator.collection_fields.into_iter().collect();
+    let declared = crate::cost_contract::declared_cost(function.decorators);
     LoweredFunction::new(
         name,
         class,
@@ -1091,6 +1092,7 @@ fn lower_function(
         overridden_in_module,
         collection_fields,
     )
+    .with_declaration(declared)
 }
 
 // ---------------------------------------------------------------------------

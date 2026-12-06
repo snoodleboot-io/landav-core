@@ -3,6 +3,8 @@
 
 use landav_its::SourceProgram;
 
+use crate::cost_declaration::CostDeclaration;
+
 use crate::location::Location;
 
 /// One `def`, translated into the language-neutral numeric fragment.
@@ -43,6 +45,14 @@ pub struct LoweredFunction {
     /// [`Self::class`] to publish the `same-class-field` premise, which is
     /// what says out loud that nothing outside the class stores anything else.
     collection_fields: Vec<String>,
+    /// The `@cost` declaration this function carries, if any. `LAN-9`.
+    ///
+    /// Carried here rather than resolved at the call site because a
+    /// declaration is a property of the source, and this is the type that says
+    /// what the source held. Whether it is *honoured* is a question for the
+    /// driver, which is the only place that has the derived bound to compare
+    /// it against.
+    declared: Option<CostDeclaration>,
 }
 
 impl LoweredFunction {
@@ -65,7 +75,26 @@ impl LoweredFunction {
             parameters,
             overridden_in_module,
             collection_fields,
+            declared: None,
         }
+    }
+
+    /// Attaches a `@cost` declaration. `LAN-9`.
+    ///
+    /// A separate step rather than an eighth constructor parameter: a
+    /// declaration is not part of what identifies a lowered function, and
+    /// `new` was already at the point where one more positional `Option`
+    /// would be read wrong at the call site before it was read at all.
+    #[must_use]
+    pub fn with_declaration(mut self, declared: Option<CostDeclaration>) -> Self {
+        self.declared = declared;
+        self
+    }
+
+    /// The `@cost` declaration this function carries. `LAN-9`.
+    #[must_use]
+    pub const fn declared(&self) -> Option<&CostDeclaration> {
+        self.declared.as_ref()
     }
 
     /// The fields this bound priced a collection method on. `LAN-127`.
