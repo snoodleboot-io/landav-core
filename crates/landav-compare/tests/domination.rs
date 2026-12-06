@@ -9,7 +9,11 @@
 //! | constants and lower-order terms are discarded | [`a_constant_factor_does_not_change_the_class`], [`a_lower_order_term_does_not_change_the_class`] |
 //! | `max` and `+` are the same class | [`a_maximum_and_a_sum_of_the_same_terms_are_the_same_class`] |
 //! | `omega` is the top | [`omega_dominates_every_finite_bound`] |
-//! | a refusal is distinguishable from a negative result | [`an_unequal_pair_of_exponentials_refuses_rather_than_guessing`], [`a_compound_logarithm_refuses_rather_than_claiming_incomparability`] |
+//! | a refusal is distinguishable from a negative result | [`an_unequal_pair_of_exponentials_refuses_rather_than_guessing`], [`a_logarithm_of_a_logarithm_refuses_rather_than_claiming_incomparability`] |
+//! | a logarithm of a product splits | [`a_logarithm_of_a_product_dominates_a_logarithm_of_one_factor`], [`a_logarithm_of_a_product_equals_the_sum_of_the_logarithms`] |
+//! | a logarithm of a sum is the larger logarithm | [`a_logarithm_of_a_sum_is_the_logarithm_of_the_larger_operand`] |
+//! | a logarithm undoes an exponential | [`a_logarithm_of_an_exponential_is_its_exponent`] |
+//! | a constant factor inside a logarithm is discarded | [`a_constant_factor_inside_a_logarithm_changes_nothing`] |
 //! | the budget refuses rather than truncating | [`a_bound_too_deeply_factored_for_the_budget_refuses`] |
 
 use landav_bound::{Base, Bound};
@@ -226,10 +230,11 @@ fn an_unequal_pair_of_exponentials_refuses_rather_than_guessing() {
 }
 
 #[test]
-fn a_compound_logarithm_refuses_rather_than_claiming_incomparability() {
+fn a_logarithm_of_a_product_dominates_a_logarithm_of_one_factor() {
     // Arrange — `log(n*m)` is `log n + log m`, so it dominates `log n` rather
-    // than being independent of it. A componentwise test over distinct atoms
-    // would report incomparable, which would be a false claim.
+    // than being independent of it. A componentwise test over the two as
+    // distinct atoms would report incomparable, which would be a false claim;
+    // expansion splits the product instead.
     let compound = Bound::log(base(2), Bound::prod([n(), m()]));
     let simple = Bound::log(base(2), n());
 
@@ -237,10 +242,74 @@ fn a_compound_logarithm_refuses_rather_than_claiming_incomparability() {
     let verdict = compare(&compound, &simple);
 
     // Assert
+    assert_eq!(verdict, Comparison::Dominates, "{verdict:?}");
+    assert!(verdict.left_covers_right());
+}
+
+#[test]
+fn a_logarithm_of_a_product_equals_the_sum_of_the_logarithms() {
+    // The identity itself, in both directions: nothing is lost by splitting.
+    let compound = Bound::log(base(2), Bound::prod([n(), m()]));
+    let split = Bound::sum([Bound::log(base(2), n()), Bound::log(base(2), m())]);
+
+    assert_eq!(compare(&compound, &split), Comparison::Equal);
+    assert_eq!(compare(&split, &compound), Comparison::Equal);
+}
+
+#[test]
+fn a_logarithm_of_a_sum_is_the_logarithm_of_the_larger_operand() {
+    // `log(n + m)` is `log(max(n, m))` to within `log 2`, and a maximum is the
+    // same class as a sum, so this lands where `log(n * m)` does. Both say
+    // "whichever of the two is bigger", which is what a logarithm of either
+    // shape grows like.
+    let of_sum = Bound::log(base(2), Bound::sum([n(), m()]));
+    let of_product = Bound::log(base(2), Bound::prod([n(), m()]));
+
+    assert_eq!(compare(&of_sum, &of_product), Comparison::Equal);
+    assert_eq!(compare(&of_sum, &Bound::log(base(2), n())), Comparison::Dominates);
+}
+
+#[test]
+fn a_logarithm_of_an_exponential_is_its_exponent() {
+    // `log(2^n) = n * log 2`, and the constant factor is not information this
+    // comparator keeps. So the exponent is the whole answer.
+    let unwound = Bound::log(base(2), Bound::pow(base(2), n()));
+
+    assert_eq!(compare(&unwound, &n()), Comparison::Equal, "log(2^n) is n");
+    // And the base of the exponential makes no difference, for the same
+    // reason: `log(3^n)` is `n * log 3`.
+    let other_base = Bound::log(base(2), Bound::pow(base(3), n()));
+    assert_eq!(compare(&other_base, &n()), Comparison::Equal);
+}
+
+#[test]
+fn a_constant_factor_inside_a_logarithm_changes_nothing() {
+    // `log(3n) = log 3 + log n`. The `log 3` is a constant monomial, which any
+    // other monomial dominates, so it drops out rather than being compared.
+    let scaled = Bound::log(base(2), Bound::prod([Bound::constant(3), n()]));
+
+    assert_eq!(compare(&scaled, &Bound::log(base(2), n())), Comparison::Equal);
+}
+
+#[test]
+fn a_logarithm_of_a_logarithm_refuses_rather_than_claiming_incomparability() {
+    // Arrange — `log(log n)` is a real class and `Atom::Log` would hold it.
+    // The refusal is about placing it: it is strictly below `log n` rather
+    // than independent of it, and the polylog stratum is compared
+    // componentwise over atoms assumed independent. Incomparable would be a
+    // false claim rather than a missing one.
+    let nested = Bound::log(base(2), Bound::log(base(2), n()));
+    let simple = Bound::log(base(2), n());
+
+    // Act
+    let verdict = compare(&nested, &simple);
+
+    // Assert
     assert_eq!(
         verdict,
-        Comparison::Unknown(UnknownReason::LogArgumentUndecided)
+        Comparison::Unknown(UnknownReason::NestedLogarithm)
     );
+    assert!(!verdict.is_decided());
 }
 
 #[test]
@@ -263,10 +332,10 @@ fn a_bound_too_deeply_factored_for_the_budget_refuses() {
 
 #[test]
 fn an_undecidable_term_is_ignored_when_something_else_covers_it() {
-    // Arrange — the right is covered by `n^2` whatever the compound logarithm
-    // on the left turns out to be, so the comparator must not refuse on it.
-    let compound = Bound::log(base(2), Bound::prod([n(), m()]));
-    let left = Bound::sum([power(&n(), 2), compound]);
+    // Arrange — the right is covered by `n^2` whatever the nested logarithm on
+    // the left turns out to be, so the comparator must not refuse on it.
+    let nested = Bound::log(base(2), Bound::log(base(2), n()));
+    let left = Bound::sum([power(&n(), 2), nested]);
 
     // Act
     let verdict = compare(&left, &n());
