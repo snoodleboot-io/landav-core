@@ -478,17 +478,55 @@ mod tests {
     }
 
     #[test]
-    fn an_undecidable_comparison_fails_closed() {
-        // `3^n` declared against `2^n` derived: the comparator refuses rather
-        // than guessing, so the contract is not checked and does not pass.
+    fn a_larger_base_than_the_code_needs_is_a_loose_declaration_and_holds() {
+        // `3^n` declared against `2^n` derived. The declaration is loose and a
+        // loose declaration holds - `LAN-19`'s exponential comparison is what
+        // makes this reachable; before it the pair refused and the contract
+        // failed closed on a bound that was perfectly true.
         let base = |k| landav_bound::Base::new(k).unwrap_or_else(|_| unreachable!());
         let derived = Bound::pow(base(2), Bound::var("n"));
         let declaration = CostDeclaration::Declared {
             text: "3^n".to_owned(),
             bound: Bound::pow(base(3), Bound::var("n")),
         };
+        assert!(check(&declaration, Some(&exact(derived))).honoured());
+    }
+
+    #[test]
+    fn a_smaller_base_than_the_code_needs_is_a_violation() {
+        // The other direction: `2^n` declared on a function that costs `3^n`.
+        let base = |k| landav_bound::Base::new(k).unwrap_or_else(|_| unreachable!());
+        let derived = Bound::pow(base(3), Bound::var("n"));
+        let declaration = CostDeclaration::Declared {
+            text: "2^n".to_owned(),
+            bound: Bound::pow(base(2), Bound::var("n")),
+        };
         let verdict = check(&declaration, Some(&exact(derived)));
-        assert_eq!(verdict.tag(), "not-checked");
+        assert_eq!(verdict.tag(), "violated");
+    }
+
+    #[test]
+    fn an_undecidable_comparison_fails_closed() {
+        // `4^n` declared, written as `2^(2n)`, against `2^n` derived. The
+        // declaration is *true* - `4^n` does cover `2^n` - and the comparator
+        // still cannot say so, because `2n` and `n` are the same growth class
+        // and a constant factor inside an exponent is the one place this
+        // comparator's own discarding of constants does not hold.
+        //
+        // So the contract fails on a bound that holds. That is the fail-closed
+        // rule working as intended: the alternative is passing declarations
+        // nobody checked.
+        let base = |k| landav_bound::Base::new(k).unwrap_or_else(|_| unreachable!());
+        let derived = Bound::pow(base(2), Bound::var("n"));
+        let declaration = CostDeclaration::Declared {
+            text: "2^(2n)".to_owned(),
+            bound: Bound::pow(
+                base(2),
+                Bound::prod([Bound::constant(2), Bound::var("n")]),
+            ),
+        };
+        let verdict = check(&declaration, Some(&exact(derived)));
+        assert_eq!(verdict.tag(), "not-checked", "{verdict:?}");
         assert!(verdict.fails());
     }
 }
