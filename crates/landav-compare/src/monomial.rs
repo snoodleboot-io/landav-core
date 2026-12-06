@@ -212,12 +212,13 @@ impl Monomial {
 /// floating-point logarithms and an answer that depended on rounding.
 ///
 /// **One exponential each, different exponents.** `b^(k*x)` against
-/// `b'^(k'*y)` has logarithm `k*x*log b - k'*y*log b'`. When `x` strictly
-/// dominates `y` the first term outgrows the second whatever the bases are,
-/// because both coefficients are positive constants - so the exponents decide
-/// and the bases do not enter. When the exponents are incomparable the
-/// difference is unbounded in both directions, which is incomparability of the
-/// exponentials too.
+/// `b'^(k'*y)` has logarithm `k*x*log b - k'*y*log b'`, so the bases and the
+/// multiplicities drop out only if `x/y` tends to infinity on *every* path -
+/// and that is a much stronger condition than [`crate::Comparison::Dominates`],
+/// which means "covers and is not covered". `n+m` dominates `n` in that sense
+/// and `(n+m)/n` tends to 1 with `m` held fixed, which is why `2^(n+m)`
+/// against `3^n` is incomparable and not a win for the left. See
+/// [`outgrows`] for the condition actually used.
 ///
 /// Anything else refuses. See [`UnknownReason::ExponentsUndecided`].
 fn compare_exponentials(
@@ -282,10 +283,10 @@ fn magnitude(degrees: &BTreeMap<&Atom, u64>) -> Option<u128> {
 
 /// The single exponential factor of a side, if it has exactly one.
 ///
-/// The multiplicity is dropped on purpose: this is only used where the
-/// *exponents* decide, and `b^(2x)` against `b'^y` turns on `x` against `y`
-/// whatever the 2 is, because a constant factor cannot bridge a strict
-/// asymptotic gap.
+/// The multiplicity is dropped, which is sound only because [`outgrows`]
+/// requires `x/y` to be unbounded on every path - a ratio no constant factor
+/// can close. A weaker condition on the exponents would make the
+/// multiplicities and the bases load bearing again.
 fn sole<'a>(degrees: &BTreeMap<&'a Atom, u64>) -> Option<&'a CanonicalKey> {
     let mut found = degrees.keys();
     let first = found.next()?;
@@ -299,26 +300,80 @@ fn sole<'a>(degrees: &BTreeMap<&'a Atom, u64>) -> Option<&'a CanonicalKey> {
 }
 
 /// Compares two exponentials by their exponents.
+///
+/// Decides only when one exponent *outgrows* the other in the sense
+/// [`outgrows`] defines, which is strictly stronger than the comparator's own
+/// `Dominates`. Everything else refuses, including the case where the two
+/// exponents are incomparable: that reading would rest on
+/// [`crate::domination`]'s coverage test, which asks whether a single monomial
+/// covers another and so reports some genuinely dominated pairs as
+/// incomparable. Inheriting that into a *proved* negative result on
+/// exponentials would turn an incompleteness into a wrong answer.
 fn compare_exponents(
     left: &CanonicalKey,
     right: &CanonicalKey,
     budget: ExpansionBudget,
 ) -> MonomialOrder {
-    // The recursion terminates because an argument is a strict subterm of the
-    // bound it came from, and `landav_bound::MAX_DEPTH` caps that chain. The
-    // caller's budget is threaded through rather than defaulted: a caller who
-    // asked for a small expansion did not ask for an unbounded one here.
-    match crate::domination::compare_with(left.bound(), right.bound(), budget) {
-        crate::Comparison::Dominates => MonomialOrder::Dominates,
-        crate::Comparison::DominatedBy => MonomialOrder::DominatedBy,
-        crate::Comparison::Incomparable(_) => MonomialOrder::Incomparable,
-        // Same growth class is not the same quantity, and here the difference
-        // matters: `2^n` against `2^(2n)` is `2^n` against `4^n`.
-        crate::Comparison::Equal => {
+    // Nesting is bounded here rather than by `MAX_DEPTH`, which caps the chain
+    // and not the branching; see [`ExpansionBudget::recursion`].
+    let Some(inner) = budget.descend() else {
+        return MonomialOrder::Undecided(UnknownReason::ExponentNestingTooDeep);
+    };
+
+    let (Ok(left), Ok(right)) = (
+        crate::expansion::expand(left.bound(), inner),
+        crate::expansion::expand(right.bound(), inner),
+    ) else {
+        return MonomialOrder::Undecided(UnknownReason::ExponentsUndecided);
+    };
+
+    // One monomial a side. A sum of monomials is the shape that breaks the
+    // rule: `n + m` is not a fixed multiple of `n`, so `2^(n+m)` against
+    // `3^n` turns on the bases after all.
+    let ([left], [right]) = (left.as_slice(), right.as_slice()) else {
+        return MonomialOrder::Undecided(UnknownReason::ExponentsUndecided);
+    };
+
+    match (outgrows(left, right), outgrows(right, left)) {
+        (true, false) => MonomialOrder::Dominates,
+        (false, true) => MonomialOrder::DominatedBy,
+        // Equal exponents of the same shape are the interesting half of this:
+        // `2^(2n)` against `2^n` *is* `4^n` against `2^n` and does dominate,
+        // and the constant factor that says so is the one thing this
+        // comparator discards. Identical exponents never reach here - they are
+        // compared by their bases, exactly - so this is the case where the
+        // quantities may differ and nothing here can tell.
+        _ if left == right => {
             MonomialOrder::Undecided(UnknownReason::ExponentsOnlyAsymptoticallyEqual)
         }
-        crate::Comparison::Unknown(why) => MonomialOrder::Undecided(why),
+        _ => MonomialOrder::Undecided(UnknownReason::ExponentsUndecided),
     }
+}
+
+/// Whether `left / right` is unbounded on **every** path to infinity.
+///
+/// The test is that `left`'s exponent exceeds `right`'s for every atom either
+/// one mentions. Then `left / right` is a product of atoms with every exponent
+/// at least one, so it is at least `1` everywhere and grows without bound as
+/// soon as any variable does - whichever variable that is.
+///
+/// # Why "dominates" is not enough
+///
+/// `n^2 * m` dominates `n^2`: the exponents are componentwise no smaller and
+/// strictly larger in `m`. But hold `m` at one and the ratio is `1`, so
+/// `2^(n^2*m)` against `3^(n^2)` collapses to `2^(n^2)` against `3^(n^2)`,
+/// which the right wins. Requiring *every* exponent to be strictly larger -
+/// `m` included, where `n^2` has exponent zero - rejects that pair, and keeps
+/// `n^2` against `n`, where the ratio is `n` and nothing can hold it down.
+fn outgrows(left: &Monomial, right: &Monomial) -> bool {
+    left.factors
+        .keys()
+        .chain(right.factors.keys())
+        .all(|atom| {
+            let here = left.factors.get(atom).copied().unwrap_or(0);
+            let there = right.factors.get(atom).copied().unwrap_or(0);
+            here > there
+        })
 }
 
 /// The result of comparing two exponent vectors componentwise.

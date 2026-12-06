@@ -17,9 +17,25 @@
 /// [`crate::UnknownReason::ExpansionBudget`] - a refusal, never a truncated
 /// expansion, because a comparison over *some* of the monomials would be a
 /// wrong answer rather than a missing one.
+///
+/// # Why there is a second allowance
+///
+/// Comparing two exponentials by their exponents recurses into a whole bound
+/// comparison, and that comparison runs its coverage check in *both*
+/// directions - so each level of nesting at least doubles the work, and each
+/// re-expands from scratch. `landav_bound::MAX_DEPTH` is 512, which caps the
+/// chain and not the branching, so a power tower of forty nodes would run for
+/// longer than anyone will wait. The monomial cap cannot see this: it is
+/// per-expansion and is handed down intact, so no number of nested
+/// comparisons ever exceeds it.
+///
+/// [`Self::recursion`] bounds the nesting instead. It is small because the
+/// shapes that need it are rare - `2^(2^n)` is not a bound the engine
+/// produces - and because exceeding it refuses, which is cheap and honest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExpansionBudget {
     monomials: usize,
+    recursion: u8,
 }
 
 impl ExpansionBudget {
@@ -28,18 +44,39 @@ impl ExpansionBudget {
     /// Chosen to be far above anything the engine produces for real code -
     /// the widest bound in either corpus expands to a double-digit count -
     /// while still being a number rather than a hope.
-    pub const DEFAULT: Self = Self { monomials: 4096 };
+    pub const DEFAULT: Self = Self {
+        monomials: 4096,
+        recursion: 4,
+    };
 
-    /// A cap of `monomials`.
+    /// A cap of `monomials`, with the default recursion allowance.
     #[must_use]
     pub const fn new(monomials: usize) -> Self {
-        Self { monomials }
+        Self {
+            monomials,
+            ..Self::DEFAULT
+        }
     }
 
     /// The cap.
     #[must_use]
     pub const fn monomials(self) -> usize {
         self.monomials
+    }
+
+    /// How many more levels of nested comparison are allowed.
+    #[must_use]
+    pub const fn recursion(self) -> u8 {
+        self.recursion
+    }
+
+    /// This budget with one level of recursion spent, or `None` at the bottom.
+    #[must_use]
+    pub const fn descend(self) -> Option<Self> {
+        match self.recursion.checked_sub(1) {
+            Some(recursion) => Some(Self { recursion, ..self }),
+            None => None,
+        }
     }
 }
 
