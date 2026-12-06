@@ -263,6 +263,8 @@ fn analyse(
 
     let mut findings = 0usize;
     let mut inconclusive = 0usize;
+    // Declarations that did not pass. See `classify` for why they rank first.
+    let mut contracts_failed = 0usize;
     let mut statements = 0usize;
     let mut waived = Tally::default();
     let mut coverage = Coverage::new();
@@ -309,8 +311,11 @@ fn analyse(
                     path,
                     &text,
                     &believed,
-                    &mut coverage,
-                    &mut analysed,
+                    &mut Counts {
+                        coverage: &mut coverage,
+                        analysed: &mut analysed,
+                        contracts_failed: &mut contracts_failed,
+                    },
                     bounds.then_some(&mut report),
                     collected.as_mut(),
                 ) {
@@ -440,6 +445,7 @@ fn analyse(
             inconclusive,
             unaccounted,
             detail && !coverage.is_complete(),
+            contracts_failed,
         )
     } else {
         Outcome::Failed
@@ -828,6 +834,12 @@ const fn resource_unaccounted(resource: Option<ResourceKind>, statements: usize)
 /// compete with the emptiness check either way — a refusal needs a function,
 /// and a function is at least one statement, so `refused` implies
 /// `statements > 0`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one parameter per thing a run establishes; grouping them into a \
+              struct would move the ranking argument away from the only \
+              function that applies it"
+)]
 const fn classify(
     target: Target,
     files: usize,
@@ -836,7 +848,14 @@ const fn classify(
     inconclusive: usize,
     unaccounted: bool,
     refused: bool,
+    contracts_failed: usize,
 ) -> Outcome {
+    // Ranked above everything, including a rule firing: a bound the author
+    // declared and the run did not establish is the most specific thing this
+    // tool can say, and the only finding the author asked for by name.
+    if contracts_failed > 0 {
+        return Outcome::ContractViolated;
+    }
     if findings > 0 {
         return Outcome::Findings;
     }
@@ -1015,12 +1034,25 @@ where
     Ok((functions, siblings))
 }
 
+/// The running counts one file's functions contribute to the run.
+///
+/// Grouped because they are one idea - what this file added to what the run
+/// established - and because three separate `&mut` out-parameters in a
+/// parameter list is where a caller starts passing them in the wrong order.
+struct Counts<'a> {
+    /// How much of the target became a transition system.
+    coverage: &'a mut Coverage,
+    /// Functions the engine reached a conclusion about.
+    analysed: &'a mut usize,
+    /// `@cost` declarations that did not pass. `LAN-9`.
+    contracts_failed: &'a mut usize,
+}
+
 fn accumulate<W: std::io::Write>(
     path: &Path,
     text: &str,
     believed: &Believed<'_>,
-    coverage: &mut Coverage,
-    analysed: &mut usize,
+    counts: &mut Counts<'_>,
     mut bounds: Option<&mut Report<W>>,
     mut collected: Option<&mut machine::Collector>,
 ) -> Result<(), ToolError> {
@@ -1066,7 +1098,7 @@ fn accumulate<W: std::io::Write>(
         // would make the reach number mean "was asked about", which every
         // function is.
         if derived.as_ref().is_some_and(|cost| cost.bound().is_some()) {
-            *analysed += 1;
+            *counts.analysed += 1;
         }
         if let Some(report) = bounds.as_deref_mut() {
             report.line(format_args!(
@@ -1081,15 +1113,30 @@ fn accumulate<W: std::io::Write>(
                 )
             ));
         }
+        // Checked here rather than in the collector: the collector only
+        // exists when `--json` was asked for, and a declared bound that did
+        // not hold must fail the build whatever the output format.
+        let contract = function.declared().map(|declaration| {
+            let verdict = crate::contract::check(
+                declaration,
+                derived.as_ref().and_then(landav_engine::TripCount::bound),
+                matches!(derived, Some(landav_engine::TripCount::Partial { .. })),
+            );
+            if verdict.fails() {
+                *counts.contracts_failed += 1;
+            }
+            verdict
+        });
         if let Some(sink) = collected.as_deref_mut() {
             sink.absorb_function(
                 function,
                 lowered.as_ref().map(|_| ()),
                 believed.pack,
                 siblings,
+                contract.as_ref(),
             );
         }
-        coverage.record(lowered.as_ref());
+        counts.coverage.record(lowered.as_ref());
     }
     Ok(())
 }
@@ -1865,15 +1912,15 @@ mod tests {
     #[test]
     fn an_unparsable_file_is_inconclusive_rather_than_nothing_analysed() {
         assert_eq!(
-            classify(Target::File, 1, 0, 0, 1, false, false),
+            classify(Target::File, 1, 0, 0, 1, false, false, 0),
             Outcome::Inconclusive
         );
         assert_eq!(
-            classify(Target::Directory, 1, 0, 0, 1, false, false),
+            classify(Target::Directory, 1, 0, 0, 1, false, false, 0),
             Outcome::Inconclusive
         );
         assert_ne!(
-            classify(Target::File, 1, 0, 0, 1, false, false),
+            classify(Target::File, 1, 0, 0, 1, false, false, 0),
             Outcome::Clean
         );
     }
@@ -1881,7 +1928,7 @@ mod tests {
     #[test]
     fn a_directory_with_no_files_is_never_clean() {
         assert_eq!(
-            classify(Target::Directory, 0, 0, 0, 0, false, false),
+            classify(Target::Directory, 0, 0, 0, 0, false, false, 0),
             Outcome::NothingAnalysed
         );
     }
@@ -1889,7 +1936,7 @@ mod tests {
     #[test]
     fn a_directory_of_files_with_no_statements_is_never_clean() {
         assert_eq!(
-            classify(Target::Directory, 3, 0, 0, 0, false, false),
+            classify(Target::Directory, 3, 0, 0, 0, false, false, 0),
             Outcome::NothingAnalysed
         );
     }
@@ -1899,7 +1946,7 @@ mod tests {
     #[test]
     fn a_named_file_with_no_statements_is_not_a_tool_error() {
         assert_eq!(
-            classify(Target::File, 1, 0, 0, 0, false, false),
+            classify(Target::File, 1, 0, 0, 0, false, false, 0),
             Outcome::Clean
         );
     }
@@ -1907,11 +1954,11 @@ mod tests {
     #[test]
     fn an_inconclusive_unit_is_not_absorbed_by_clean_neighbours() {
         assert_eq!(
-            classify(Target::Directory, 2, 40, 0, 1, false, false),
+            classify(Target::Directory, 2, 40, 0, 1, false, false, 0),
             Outcome::Inconclusive
         );
         assert_ne!(
-            classify(Target::Directory, 2, 40, 0, 1, false, false),
+            classify(Target::Directory, 2, 40, 0, 1, false, false, 0),
             Outcome::Clean
         );
     }
@@ -1919,7 +1966,7 @@ mod tests {
     #[test]
     fn a_proven_run_is_clean() {
         assert_eq!(
-            classify(Target::File, 1, 6, 0, 0, false, false),
+            classify(Target::File, 1, 6, 0, 0, false, false, 0),
             Outcome::Clean
         );
     }
@@ -1927,7 +1974,7 @@ mod tests {
     #[test]
     fn findings_outrank_inconclusive_in_what_is_reported() {
         assert_eq!(
-            classify(Target::Directory, 2, 40, 1, 1, false, false),
+            classify(Target::Directory, 2, 40, 1, 1, false, false, 0),
             Outcome::Findings
         );
     }
@@ -1938,17 +1985,17 @@ mod tests {
     #[test]
     fn a_resource_nothing_could_bound_is_never_clean() {
         assert_eq!(
-            classify(Target::File, 1, 6, 0, 0, true, false),
+            classify(Target::File, 1, 6, 0, 0, true, false, 0),
             Outcome::Inconclusive
         );
         assert_eq!(
-            classify(Target::Directory, 2, 40, 0, 0, true, false),
+            classify(Target::Directory, 2, 40, 0, 0, true, false, 0),
             Outcome::Inconclusive
         );
         // The control: the same run without a resource selected is clean, so
         // the outcome is a consequence of the question asked.
         assert_eq!(
-            classify(Target::File, 1, 6, 0, 0, false, false),
+            classify(Target::File, 1, 6, 0, 0, false, false, 0),
             Outcome::Clean
         );
     }
@@ -1961,11 +2008,11 @@ mod tests {
     #[test]
     fn nothing_analysed_outranks_an_unbounded_resource() {
         assert_eq!(
-            classify(Target::Directory, 0, 0, 0, 0, true, false),
+            classify(Target::Directory, 0, 0, 0, 0, true, false, 0),
             Outcome::NothingAnalysed
         );
         assert_eq!(
-            classify(Target::Directory, 3, 0, 0, 0, true, false),
+            classify(Target::Directory, 3, 0, 0, 0, true, false, 0),
             Outcome::NothingAnalysed
         );
     }
@@ -1976,11 +2023,11 @@ mod tests {
     #[test]
     fn established_results_outrank_an_unbounded_resource() {
         assert_eq!(
-            classify(Target::Directory, 2, 40, 1, 0, true, false),
+            classify(Target::Directory, 2, 40, 1, 0, true, false, 0),
             Outcome::Findings
         );
         assert_eq!(
-            classify(Target::Directory, 2, 40, 0, 1, true, false),
+            classify(Target::Directory, 2, 40, 0, 1, true, false, 0),
             Outcome::Inconclusive
         );
     }
@@ -2035,17 +2082,17 @@ mod tests {
     #[test]
     fn a_refused_construct_is_never_clean() {
         assert_eq!(
-            classify(Target::File, 1, 6, 0, 0, false, true),
+            classify(Target::File, 1, 6, 0, 0, false, true, 0),
             Outcome::Inconclusive
         );
         assert_eq!(
-            classify(Target::Directory, 2, 40, 0, 0, false, true),
+            classify(Target::Directory, 2, 40, 0, 0, false, true, 0),
             Outcome::Inconclusive
         );
         // The control: the same run with nothing refused is clean, so the
         // outcome is a consequence of the refusal and not of the shape.
         assert_eq!(
-            classify(Target::File, 1, 6, 0, 0, false, false),
+            classify(Target::File, 1, 6, 0, 0, false, false, 0),
             Outcome::Clean
         );
     }
@@ -2058,11 +2105,11 @@ mod tests {
     #[test]
     fn established_results_outrank_a_refused_construct() {
         assert_eq!(
-            classify(Target::Directory, 2, 40, 1, 0, false, true),
+            classify(Target::Directory, 2, 40, 1, 0, false, true, 0),
             Outcome::Findings
         );
         assert_eq!(
-            classify(Target::Directory, 2, 40, 0, 1, false, true),
+            classify(Target::Directory, 2, 40, 0, 1, false, true, 0),
             Outcome::Inconclusive
         );
     }
@@ -2072,15 +2119,15 @@ mod tests {
     #[test]
     fn a_refusal_and_an_unbounded_resource_share_a_tier() {
         assert_eq!(
-            classify(Target::File, 1, 6, 0, 0, true, true),
+            classify(Target::File, 1, 6, 0, 0, true, true, 0),
             Outcome::Inconclusive
         );
         assert_eq!(
-            classify(Target::File, 1, 6, 0, 0, true, false),
+            classify(Target::File, 1, 6, 0, 0, true, false, 0),
             Outcome::Inconclusive
         );
         assert_eq!(
-            classify(Target::File, 1, 6, 0, 0, false, true),
+            classify(Target::File, 1, 6, 0, 0, false, true, 0),
             Outcome::Inconclusive
         );
     }

@@ -44,6 +44,7 @@ mod bench;
 mod check;
 mod cli;
 mod config;
+mod contract;
 mod derived;
 mod diagnostic;
 mod diff;

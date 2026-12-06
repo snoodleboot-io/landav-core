@@ -614,6 +614,26 @@ pub fn overrides_of(pack: Option<&SignaturePack>) -> Vec<SignatureOverride> {
     .unwrap_or_default()
 }
 
+/// What a `@cost` declaration on a function came to. `LAN-9`.
+///
+/// Present only for a function that carries a declaration, so its absence
+/// means "nothing was declared" and never "the declaration passed". The
+/// distinction matters to a consumer counting coverage of contracts.
+#[derive(Debug, Serialize)]
+pub struct Contract {
+    /// The declaration as the user wrote it.
+    pub declared: String,
+    /// `"honoured"`, `"violated"`, `"unreadable"` or `"not-checked"`.
+    ///
+    /// Only `"honoured"` may be read as a pass. The last two are refusals
+    /// rather than negative results, and they still fail: a declaration
+    /// nobody could check is a declaration nobody should trust.
+    pub verdict: &'static str,
+    /// The line beside the verdict, when there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
 /// One function's result.
 #[derive(Debug, Serialize)]
 pub struct Function {
@@ -677,6 +697,10 @@ pub struct Function {
     pub holes: Vec<Hole>,
     /// Constructs that stopped this function lowering.
     pub refused: Vec<Refusal>,
+    /// What this function's `@cost` declaration came to, if it has one.
+    /// `LAN-9`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contract: Option<Contract>,
     /// What was derived for the selected resource, when one was selected and
     /// this build derives it. Absent otherwise, and absence is not zero.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -798,6 +822,7 @@ impl Collector {
         lowered: Result<(), &landav_its::LoweringError>,
         pack: Option<&SignaturePack>,
         siblings: Option<&landav_python::Siblings>,
+        contract: Option<&crate::contract::ContractVerdict>,
     ) {
         let at = function.location();
         // Kept as the frontend's own records for as long as possible: the hole
@@ -883,6 +908,19 @@ impl Collector {
                 }
             });
 
+        // Recorded, not decided: the walk checks the declaration because the
+        // exit code must not depend on whether `--json` was asked for, and
+        // this type exists so the text and the JSON cannot come to different
+        // conclusions. So the verdict arrives already made.
+        let contract = function
+            .declared()
+            .zip(contract)
+            .map(|(declaration, verdict)| Contract {
+                declared: declaration.text().to_owned(),
+                verdict: verdict.tag(),
+                detail: verdict.detail().map(str::to_owned),
+            });
+
         self.functions.push(Function {
             name: function.name().to_owned(),
             class: function.class().map(str::to_owned),
@@ -903,6 +941,7 @@ impl Collector {
             holes,
             refused,
             resource,
+            contract,
         });
     }
 
