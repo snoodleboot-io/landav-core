@@ -74,6 +74,30 @@ pub enum UnknownReason {
     /// [`crate::ExpansionBudget::recursion`].
     #[error("two exponentials are nested more deeply than this comparator will follow")]
     ExponentNestingTooDeep,
+    /// A term no single monomial covers, which the maximum may still cover.
+    ///
+    /// `n*m` is at most `max(n, m)^2`, which is `max(n^2, m^2)` - and neither
+    /// `n^2` nor `m^2` dominates `n*m` on its own. Reporting the term as
+    /// uncovered would make the comparison *incomparable*, a proved negative
+    /// result, on a pair that is ordered. Deciding it needs polytope
+    /// containment rather than a search for one covering monomial, which
+    /// `LAN-137` carries; until then it refuses.
+    #[error(
+        "no single term covers this one and the maximum of the others may, \
+         which needs a containment test this release does not have"
+    )]
+    MaybeUnderTheMaximum,
+    /// An exponential of a logarithm of another base.
+    ///
+    /// `b^(log_c x)` is `x^(ln b / ln c)`, which is representable only when
+    /// `b` is a power of `c`: `4^(log_2 n)` is `n^2` and is rewritten, while
+    /// `2^(log_4 n)` is `sqrt(n)` and this algebra has no fractional
+    /// exponents. `LAN-138`.
+    #[error(
+        "an exponential of a logarithm of another base is a fractional power, \
+         which this algebra cannot represent"
+    )]
+    FractionalPower,
     /// Bases too large to multiply out exactly.
     ///
     /// Comparing `prod b^k` against `prod b'^k'` is an integer comparison, and

@@ -106,6 +106,16 @@ fn compare_expanded(left: &Expanded, right: &Expanded, budget: ExpansionBudget) 
 /// returned at the end rather than thrown on sight. That is the difference
 /// between a comparator that refuses on a stray logarithm and one that refuses
 /// on a logarithm it actually needed to read.
+///
+/// # "No member covers it" is not "the side does not cover it"
+///
+/// A side's growth is the maximum of its monomials, so a monomial can lie
+/// under that maximum while no single member dominates it. Reporting such a
+/// term as uncovered would make [`compare_expanded`] return
+/// [`Comparison::Incomparable`] - a *proved* negative result, which
+/// `landav-cli` turns into a contract violation - on a pair that is in fact
+/// ordered. So an uncovered verdict needs [`Monomial::escapes`] to prove it,
+/// and otherwise refuses. `LAN-137`.
 fn uncovered<'a>(
     these: &'a [Monomial],
     those: &[Monomial],
@@ -131,12 +141,19 @@ fn uncovered<'a>(
         if covered {
             continue;
         }
-        match undecided {
-            // Nothing covers this term and nothing was left unread, so it is
-            // genuinely uncovered.
-            None => return Ok(Some(this)),
-            Some(why) => held = held.or(Some(why)),
+        if let Some(why) = undecided {
+            held = held.or(Some(why));
+            continue;
         }
+        // No single monomial covers this one, which is *not* the same as the
+        // side not covering it: a side's growth is the maximum of its
+        // monomials, and `n*m` lies under `max(n^2, m^2)` without lying under
+        // either arm. So this may only be reported uncovered on a proof.
+        // `LAN-137`.
+        if this.escapes(those) {
+            return Ok(Some(this));
+        }
+        held = held.or(Some(UnknownReason::MaybeUnderTheMaximum));
     }
 
     match held {

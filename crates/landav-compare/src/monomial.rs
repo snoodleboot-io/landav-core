@@ -159,6 +159,53 @@ impl Monomial {
         }
     }
 
+    /// Whether this monomial provably exceeds the *maximum* of `those`.
+    ///
+    /// # Why a proof is needed at all
+    ///
+    /// A side's growth is the maximum of its monomials, and a monomial can lie
+    /// under that maximum without lying under any single member of it:
+    /// `n*m <= max(n, m)^2 = max(n^2, m^2)`, while neither `n^2` nor `m^2`
+    /// dominates `n*m` on its own - each is componentwise mixed against it.
+    /// So "no member covers it" is not the same as "the side does not cover
+    /// it", and [`crate::domination`] may not read the first as the second.
+    /// `LAN-137`.
+    ///
+    /// # What counts as a proof
+    ///
+    /// A strictly larger polynomial degree in one variable. Let that variable
+    /// grow with every other held fixed: this monomial then grows like a
+    /// strictly higher power of it than any monomial of `those` does, and no
+    /// logarithmic factor closes a gap between powers. That settles it
+    /// whatever the rest of the exponents are.
+    ///
+    /// The test is restricted to [`Atom::Var`] on purpose. A larger
+    /// *logarithmic* degree proves nothing on its own, because a polynomial
+    /// factor elsewhere can outweigh it: `n * log^3 n` has the larger
+    /// logarithmic degree against `n^2` and is dominated by it.
+    ///
+    /// Returning `false` is a refusal and never a claim of coverage. The
+    /// complete test is polytope containment - whether this monomial's
+    /// exponent vector lies under a convex combination of theirs - which
+    /// `LAN-137` carries.
+    #[must_use]
+    pub fn escapes(&self, those: &[Self]) -> bool {
+        // Nothing to hide behind: with one monomial, or none, "no member
+        // covers it" already is "the side does not cover it".
+        if those.len() <= 1 {
+            return true;
+        }
+
+        self.factors
+            .iter()
+            .filter(|(atom, _)| matches!(atom, Atom::Var(_)))
+            .any(|(atom, mine)| {
+                those.iter().all(|that| {
+                    that.factors.get(atom).copied().unwrap_or(0) < *mine
+                })
+            })
+    }
+
     /// The atoms of one stratum, with their exponents.
     fn degrees(&self, level: HardyLevel) -> BTreeMap<&Atom, u64> {
         self.factors

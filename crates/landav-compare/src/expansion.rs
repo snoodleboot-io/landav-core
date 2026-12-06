@@ -1,7 +1,7 @@
 //! Stage 0 - expanding a [`Bound`] into the monomials a comparison is defined
 //! over.
 
-use landav_bound::{Bound, BoundKind, Nat, TransKind};
+use landav_bound::{Base, Bound, BoundKind, Nat, TransKind};
 
 use crate::atom::Atom;
 use crate::canonical_key::CanonicalKey;
@@ -118,17 +118,10 @@ fn push_monomials(
                 // Normalised rather than taken as an atom whole. See
                 // [`Expanded`] for the identities and why they are needed.
                 TransKind::Log => push_logarithm(arg, out, budget)?,
-                TransKind::Pow => {
-                    let mut monomial = Monomial::constant();
-                    monomial.multiply(
-                        Atom::Exp {
-                            base: *base,
-                            arg: CanonicalKey::new(arg.clone()),
-                        },
-                        1,
-                    );
-                    out.push(monomial);
-                }
+                // An exponential of a logarithm is not exponential at all,
+                // and taking it as an `Atom::Exp` puts it in the wrong
+                // stratum. `LAN-138`.
+                TransKind::Pow => push_power(*base, arg, out, budget)?,
             }
         }
     }
@@ -139,6 +132,109 @@ fn push_monomials(
         });
     }
     Ok(())
+}
+
+/// Appends the monomials of `base ^ arg` to `out`.
+///
+/// # Why an exponential of a logarithm is handled here
+///
+/// `b^(log_c x)` is `x^(ln b / ln c)` - a *power* of `x`, not an exponential -
+/// so taking it as an [`Atom::Exp`] puts it in the exponential stratum and
+/// [`crate::Monomial::compare`] then separates it from every polynomial on
+/// the strength of that stratum alone. `2^(log_2 n)` would be reported as
+/// dominating `n`, when `landav_bound::Bound::log` is
+/// `ceil(log_b(max(1, x)))` and so `2^(ceil(log_2 n))` lies in `[n, 2n)` and
+/// is exactly `Theta(n)`.
+///
+/// The ratio `ln b / ln c` is an integer exactly when `b` is a power of `c`,
+/// and only then is the result representable: `4^(log_2 n)` is `n^2`, while
+/// `2^(log_4 n)` is `sqrt(n)` and this algebra has no fractional exponents.
+/// So a power of the base is rewritten and anything else refuses.
+///
+/// # The exponent is also broken up
+///
+/// `b^(x + y)` is `b^x * b^y` and `b^max(x, y)` is `max(b^x, b^y)`, both
+/// exactly. They are applied here for the same reason the logarithm rewrite
+/// is: without them a logarithm buried in a sum never reaches the rewrite, so
+/// `2^(log n + log m)` - which is `n * m` - would sit in the exponential
+/// stratum and be reported as dominating `n^2`.
+///
+/// They also keep an exponential sum honest in the ordinary case:
+/// `2^(n + m)` becomes `2^n * 2^m`, a monomial with two exponential factors
+/// over different arguments, which [`crate::Monomial::compare`] refuses
+/// rather than guessing.
+fn push_power(
+    base: Base,
+    arg: &Bound,
+    out: &mut Expanded,
+    budget: ExpansionBudget,
+) -> Result<(), UnknownReason> {
+    // `b^(x + y) = b^x * b^y`.
+    if let BoundKind::Sum(terms) = arg.kind() {
+        let mut product = vec![Monomial::constant()];
+        for term in terms.as_slice() {
+            let mut factor = Vec::new();
+            push_power(base, term, &mut factor, budget)?;
+            product = distribute(&product, &factor, budget)?;
+        }
+        out.extend(product);
+        return Ok(());
+    }
+
+    // `b^max(x, y) = max(b^x, b^y)`, and a maximum is the union.
+    if let BoundKind::Max(terms) = arg.kind() {
+        for term in terms.as_slice() {
+            push_power(base, term, out, budget)?;
+        }
+        return Ok(());
+    }
+
+    if let BoundKind::Trans {
+        kind: TransKind::Log,
+        base: inner_base,
+        arg: logged,
+    } = arg.kind()
+    {
+        let Some(exponent) = exponent_of(*inner_base, base) else {
+            return Err(UnknownReason::FractionalPower);
+        };
+        // `b^(log_c x)` with `b = c^k` is `x^k`, so the answer is the
+        // logarithm's own argument, expanded and raised to `k`.
+        let mut product = vec![Monomial::constant()];
+        let factor = expand(logged, budget)?;
+        for _ in 0..exponent {
+            product = distribute(&product, &factor, budget)?;
+        }
+        out.extend(product);
+        return Ok(());
+    }
+
+    let mut monomial = Monomial::constant();
+    monomial.multiply(
+        Atom::Exp {
+            base,
+            arg: CanonicalKey::new(arg.clone()),
+        },
+        1,
+    );
+    out.push(monomial);
+    Ok(())
+}
+
+/// `k` such that `root^k == power`, if there is one.
+///
+/// Both are at least two, so the loop at least doubles each time and cannot
+/// run longer than the width of a `u32`.
+fn exponent_of(root: Base, power: Base) -> Option<u32> {
+    let root = u64::from(root.get());
+    let target = u64::from(power.get());
+    let mut reached = root;
+    let mut exponent = 1;
+    while reached < target {
+        reached = reached.checked_mul(root)?;
+        exponent += 1;
+    }
+    (reached == target).then_some(exponent)
 }
 
 /// Appends the monomials of `log(arg)` to `out`.

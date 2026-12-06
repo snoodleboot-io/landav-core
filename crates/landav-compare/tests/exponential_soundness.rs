@@ -48,10 +48,6 @@ fn the_review_table() {
         // --- finding 3: must not claim a proved negative ---
         ("2^(n*m) vs 2^max(n^2,m^2)", Bound::pow(b(2), Bound::prod([n.clone(), m.clone()])),
             Bound::pow(b(2), Bound::max_of([p(&n, 2), p(&m, 2)]))),
-        // --- finding 5 reach ---
-        ("2^(log n+log m) vs 4^(log n)",
-            Bound::pow(b(2), Bound::sum([Bound::log(b(2), n.clone()), Bound::log(b(2), m.clone())])),
-            Bound::pow(b(4), Bound::log(b(2), n.clone()))),
         // --- my own counterexample ---
         ("2^(n^2*m) vs 3^(n^2)", Bound::pow(b(2), Bound::prod([n.clone(), n.clone(), m.clone()])),
             Bound::pow(b(3), p(&n, 2))),
@@ -62,6 +58,78 @@ fn the_review_table() {
         assert!(!verdict.is_decided(), "{name} must refuse, got {verdict:?}");
         assert!(!verdict.left_covers_right(), "{name} must not pass a contract");
     }
+}
+
+#[test]
+fn an_exponential_of_a_logarithm_is_a_power_and_is_compared_as_one() {
+    // LAN-138. `4^(log_2 n)` is `n^2`, and `2^(log n + log m)` is `n * m`
+    // once the exponent is broken up - both exactly, bar the constant factor
+    // this comparator discards. Before the rewrite both sat in the
+    // exponential stratum, where the stratum test alone separated them from
+    // every polynomial.
+    let n = Bound::var("n");
+    let m = Bound::var("m");
+
+    // `2^(log_2 n)` is `Theta(n)`: `log` is `ceil(log_b(max(1, x)))`, so the
+    // value lies in `[n, 2n)`.
+    assert_eq!(
+        compare(&Bound::pow(b(2), Bound::log(b(2), n.clone())), &n),
+        landav_compare::Comparison::Equal
+    );
+    // And `4^(log_2 n)` is `n^2`.
+    assert_eq!(
+        compare(&Bound::pow(b(4), Bound::log(b(2), n.clone())),
+                &Bound::prod([n.clone(), n.clone()])),
+        landav_compare::Comparison::Equal
+    );
+    // The review's reach case, now answered rather than refused: `n*m`
+    // against `n^2` is genuinely incomparable.
+    let verdict = compare(
+        &Bound::pow(b(2), Bound::sum([Bound::log(b(2), n.clone()), Bound::log(b(2), m.clone())])),
+        &Bound::pow(b(4), Bound::log(b(2), n.clone())),
+    );
+    assert!(matches!(verdict, landav_compare::Comparison::Incomparable(_)), "{verdict:?}");
+    assert!(!verdict.left_covers_right());
+
+    // A base that is not a power of the logarithm's base is a fractional
+    // power, which this algebra cannot represent, so it refuses.
+    let fractional = compare(&Bound::pow(b(3), Bound::log(b(2), n.clone())), &n);
+    assert_eq!(
+        fractional,
+        landav_compare::Comparison::Unknown(landav_compare::UnknownReason::FractionalPower),
+        "n^1.58 is not representable"
+    );
+}
+
+#[test]
+fn a_term_under_a_maximum_is_not_reported_incomparable() {
+    // LAN-137. `n*m <= max(n, m)^2 = max(n^2, m^2)`, and neither arm
+    // dominates `n*m` on its own. Reporting the term as uncovered made the
+    // comparison `Incomparable` - a proved negative result, which the CLI
+    // turns into a contract *violation* - on an ordered pair.
+    let n = Bound::var("n");
+    let m = Bound::var("m");
+    let nm = Bound::prod([n.clone(), m.clone()]);
+    let maxsq = Bound::max_of([
+        Bound::prod([n.clone(), n.clone()]),
+        Bound::prod([m.clone(), m.clone()]),
+    ]);
+
+    for verdict in [compare(&nm, &maxsq), compare(&maxsq, &nm)] {
+        assert!(
+            !matches!(verdict, landav_compare::Comparison::Incomparable(_)),
+            "a containment gap must not read as a proved negative: {verdict:?}"
+        );
+    }
+    // The declaration holds, so it must not be reported as violated. The
+    // comparator cannot yet prove it does, so it refuses.
+    assert!(!compare(&nm, &maxsq).is_decided());
+
+    // The proof that is available is still used: a strictly larger power in
+    // one variable settles it, whatever the other exponents are.
+    let cubed = Bound::prod([n.clone(), n.clone(), n.clone()]);
+    let verdict = compare(&cubed, &maxsq);
+    assert!(matches!(verdict, landav_compare::Comparison::Incomparable(_)), "{verdict:?}");
 }
 
 #[test]
