@@ -13,6 +13,7 @@
 //! | an unchecked declaration fails closed | [`a_declaration_on_an_underivable_function_fails_closed`] |
 //! | a partial bound still convicts when the derived part alone breaks it | [`a_partial_bound_whose_derived_part_breaks_the_contract_is_a_violation`] |
 //! | no declaration means no contract block | [`a_function_without_a_declaration_carries_no_contract`] |
+//! | a compound logarithm decides rather than refusing | [`a_declaration_carrying_a_compound_logarithm_is_decided`] |
 //! | the summary says why the run failed | [`the_summary_line_accounts_for_a_failed_contract`] |
 //! | a run with no declaration reads as it always did | [`a_run_with_no_declaration_adds_nothing_to_the_summary`] |
 
@@ -211,6 +212,30 @@ fn a_partial_bound_whose_derived_part_breaks_the_contract_is_a_violation() {
         "the detail should say the conviction rests on the derived part: {}",
         run.stdout
     );
+    assert_ne!(run.code, 0, "{}", run.output());
+}
+
+#[test]
+fn a_declaration_carrying_a_compound_logarithm_is_decided() {
+    // Arrange — `log(n*m)` on the declared side used to make the whole
+    // contract `not-checked`, because the comparator refused a logarithm whose
+    // argument was not a bare variable. `LAN-19`'s normalisation splits it
+    // into `log n + log m`, so this is now answered: a linear loop is not
+    // covered by a logarithm, whatever the logarithm is of.
+    let project = Project::new().unwrap();
+    let target = project
+        .write(
+            "logdecl.py",
+            "@cost(\"log(n*m)\")\ndef walk(n: int, m: int) -> int:\n    total = 0\n    for _ in range(n):\n        total += 1\n    return total\n",
+        )
+        .unwrap();
+
+    // Act
+    let run = project.check(&target, &["--json"]).unwrap();
+
+    // Assert — a decided verdict, not a refusal.
+    let contract = contract_of(&run.stdout).expect("a contract block");
+    assert_eq!(contract["verdict"], "violated", "{}", run.stdout);
     assert_ne!(run.code, 0, "{}", run.output());
 }
 
