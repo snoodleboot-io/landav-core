@@ -1119,11 +1119,7 @@ fn accumulate<W: std::io::Write>(
         // exists when `--json` was asked for, and a declared bound that did
         // not hold must fail the build whatever the output format.
         let contract = function.declared().map(|declaration| {
-            let verdict = crate::contract::check(
-                declaration,
-                derived.as_ref().and_then(landav_engine::TripCount::bound),
-                matches!(derived, Some(landav_engine::TripCount::Partial { .. })),
-            );
+            let verdict = crate::contract::check(declaration, derived.as_ref());
             // Printed whatever `--bounds` said and whatever the output
             // format is: the author declared this bound, so the run owes them
             // a sentence about it rather than only an exit code.

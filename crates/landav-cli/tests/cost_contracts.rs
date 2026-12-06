@@ -11,6 +11,7 @@
 //! | the exit code does not depend on `--json` | [`the_exit_code_is_the_same_without_json`] |
 //! | a malformed declaration never passes | [`an_unreadable_declaration_fails_rather_than_being_ignored`] |
 //! | an unchecked declaration fails closed | [`a_declaration_on_an_underivable_function_fails_closed`] |
+//! | a partial bound still convicts when the derived part alone breaks it | [`a_partial_bound_whose_derived_part_breaks_the_contract_is_a_violation`] |
 //! | no declaration means no contract block | [`a_function_without_a_declaration_carries_no_contract`] |
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -172,6 +173,42 @@ fn a_declaration_on_an_underivable_function_fails_closed() {
     // Assert
     let contract = contract_of(&run.stdout).expect("a contract block");
     assert_eq!(contract["verdict"], "not-checked", "{}", run.stdout);
+    assert_ne!(run.code, 0, "{}", run.output());
+}
+
+#[test]
+fn a_partial_bound_whose_derived_part_breaks_the_contract_is_a_violation() {
+    // Arrange — a nested loop the engine derives, and after it a `while` it
+    // cannot. The bound is partial, so the previous behaviour was
+    // `not-checked`: a real finding lost to a hole somewhere else in the
+    // function.
+    //
+    // The nested loop alone already costs more than the declaration allows,
+    // and the algebra has no subtraction, so no value of the unanalysed region
+    // can bring the total back under. That is a violation and is reported as
+    // one, with no hole filled.
+    let project = Project::new().unwrap();
+    let target = project
+        .write(
+            "mixed.py",
+            "@cost(\"n\")\ndef pairs_then_spin(n: int) -> int:\n    total = 0\n    for _ in range(n):\n        for _ in range(n):\n            total += 1\n    while total < n:\n        total += 1\n    return total\n",
+        )
+        .unwrap();
+
+    // Act
+    let run = project.check(&target, &["--json"]).unwrap();
+
+    // Assert
+    let contract = contract_of(&run.stdout).expect("a contract block");
+    assert_eq!(contract["verdict"], "violated", "{}", run.stdout);
+    assert!(
+        contract["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("analysed part"),
+        "the detail should say the conviction rests on the derived part: {}",
+        run.stdout
+    );
     assert_ne!(run.code, 0, "{}", run.output());
 }
 
