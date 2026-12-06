@@ -9,7 +9,13 @@
 //! | constants and lower-order terms are discarded | [`a_constant_factor_does_not_change_the_class`], [`a_lower_order_term_does_not_change_the_class`] |
 //! | `max` and `+` are the same class | [`a_maximum_and_a_sum_of_the_same_terms_are_the_same_class`] |
 //! | `omega` is the top | [`omega_dominates_every_finite_bound`] |
-//! | a refusal is distinguishable from a negative result | [`an_unequal_pair_of_exponentials_refuses_rather_than_guessing`], [`a_logarithm_of_a_logarithm_refuses_rather_than_claiming_incomparability`] |
+//! | a refusal is distinguishable from a negative result | [`a_logarithm_of_a_logarithm_refuses_rather_than_claiming_incomparability`] |
+//! | a larger base dominates | [`a_larger_base_dominates_a_smaller_one_over_the_same_exponent`] |
+//! | bases multiply out | [`two_exponentials_over_one_exponent_compare_by_their_bases`] |
+//! | a larger exponent beats any base | [`a_strictly_larger_exponent_dominates_whatever_the_bases_are`] |
+//! | incomparable exponents are incomparable exponentials | [`exponentials_with_incomparable_exponents_are_incomparable`] |
+//! | a constant inside an exponent is not discarded | [`exponents_of_one_class_but_no_known_value_refuse`] |
+//! | an exponential gap is not closed on trust | [`unequal_exponentials_beside_unequal_factors_refuse`] |
 //! | a logarithm of a product splits | [`a_logarithm_of_a_product_dominates_a_logarithm_of_one_factor`], [`a_logarithm_of_a_product_equals_the_sum_of_the_logarithms`] |
 //! | a logarithm of a sum is the larger logarithm | [`a_logarithm_of_a_sum_is_the_logarithm_of_the_larger_operand`] |
 //! | a logarithm undoes an exponential | [`a_logarithm_of_an_exponential_is_its_exponent`] |
@@ -210,23 +216,114 @@ fn a_shared_exponential_still_lets_the_polynomial_part_decide() {
 }
 
 #[test]
-fn an_unequal_pair_of_exponentials_refuses_rather_than_guessing() {
-    // Arrange — `3^n` does dominate `2^n`, but neither the stratum nor a
-    // componentwise test produces that, so the comparator must refuse rather
-    // than call them incomparable.
+fn a_larger_base_dominates_a_smaller_one_over_the_same_exponent() {
+    // Arrange — `(3/2)^n` tends to infinity, so `3^n` dominates `2^n`. A
+    // componentwise test over `Exp` atoms would call them incomparable, which
+    // is why they are compared arithmetically instead.
     let two = Bound::pow(base(2), n());
     let three = Bound::pow(base(3), n());
 
-    // Act
-    let verdict = compare(&three, &two);
+    // Act & assert, both directions.
+    assert_eq!(compare(&three, &two), Comparison::Dominates);
+    assert_eq!(compare(&two, &three), Comparison::DominatedBy);
+    assert!(compare(&three, &two).left_covers_right());
+}
 
-    // Assert
+#[test]
+fn two_exponentials_over_one_exponent_compare_by_their_bases() {
+    // `prod bi^(ki*n)` is `(prod bi^ki)^n`, so the bases multiply out and the
+    // comparison is between two integers.
+    let two = Bound::pow(base(2), n());
+    let four = Bound::pow(base(4), n());
+
+    // `2^n * 2^n` is `4^n`: different atom maps, same quantity.
+    let squared = Bound::prod([two.clone(), two.clone()]);
+    assert_eq!(compare(&squared, &four), Comparison::Equal);
+    assert_eq!(compare(&four, &squared), Comparison::Equal);
+
+    // And `4^n` beats `3^n`, which beats `2^n`.
+    let three = Bound::pow(base(3), n());
+    assert_eq!(compare(&four, &three), Comparison::Dominates);
+    assert_eq!(compare(&three, &two), Comparison::Dominates);
+
+    // `2^n * 3^n` is `6^n`, which beats `4^n`.
+    let six = Bound::prod([two, three]);
+    assert_eq!(compare(&six, &four), Comparison::Dominates);
+}
+
+#[test]
+fn a_strictly_larger_exponent_dominates_whatever_the_bases_are() {
+    // `log(2^(n^2)) - log(3^n)` is `n^2 log 2 - n log 3`, which tends to
+    // infinity: a strictly larger exponent cannot be overcome by a larger
+    // base, because the base contributes only a constant factor to the
+    // exponent.
+    let big_exponent = Bound::pow(base(2), power(&n(), 2));
+    let big_base = Bound::pow(base(3), n());
+
+    assert_eq!(compare(&big_exponent, &big_base), Comparison::Dominates);
+    assert_eq!(compare(&big_base, &big_exponent), Comparison::DominatedBy);
+}
+
+#[test]
+fn exponentials_with_incomparable_exponents_are_incomparable() {
+    // `n^2*m` and `n*m^2` cross, so `2^(n^2*m)` and `3^(n*m^2)` cross too: the
+    // difference of the logarithms is unbounded in both directions. This is a
+    // proved negative result, not a refusal.
+    let left = Bound::pow(base(2), Bound::prod([n(), n(), m()]));
+    let right = Bound::pow(base(3), Bound::prod([n(), m(), m()]));
+
+    let verdict = compare(&left, &right);
+    assert!(matches!(verdict, Comparison::Incomparable(_)), "{verdict:?}");
+    assert!(verdict.is_decided(), "a negative result is not a refusal");
+}
+
+#[test]
+fn exponents_of_one_class_but_no_known_value_refuse() {
+    // `2^(2n)` is `4^n`, so it dominates `2^n` - but `2n` and `n` are the same
+    // growth class, and a constant factor is what this comparator discards
+    // everywhere else. Reading that equality as equality of the exponentials
+    // would be a wrong answer, so it refuses.
+    let plain = Bound::pow(base(2), n());
+    let doubled = Bound::pow(base(2), Bound::prod([Bound::constant(2), n()]));
+
+    let verdict = compare(&doubled, &plain);
+    assert_eq!(
+        verdict,
+        Comparison::Unknown(UnknownReason::ExponentsOnlyAsymptoticallyEqual)
+    );
+}
+
+#[test]
+fn unequal_exponentials_beside_unequal_factors_refuse() {
+    // `3^n` against `2^n * m`. At `m = 1` the left wins and at `n = 1` the
+    // right does, so the exponential gap does *not* settle it - the deficit is
+    // in a variable the exponent never mentions. Deciding this needs the
+    // exponent's variables read against the cofactor's, which this release
+    // does not do, so it refuses rather than trusting the exponential.
+    let left = Bound::pow(base(3), n());
+    let right = Bound::prod([Bound::pow(base(2), n()), m()]);
+
+    let verdict = compare(&left, &right);
+    assert_eq!(
+        verdict,
+        Comparison::Unknown(UnknownReason::ExponentialCofactorDiffers)
+    );
+    assert!(!verdict.is_decided());
+}
+
+#[test]
+fn several_exponentials_over_different_exponents_refuse() {
+    // `2^n * 3^m` against `2^n`: deciding it means the sign of a linear form
+    // over independent variables, which is a different question from the two
+    // this stage answers.
+    let left = Bound::prod([Bound::pow(base(2), n()), Bound::pow(base(3), m())]);
+    let right = Bound::pow(base(2), n());
+
+    let verdict = compare(&left, &right);
     assert_eq!(
         verdict,
         Comparison::Unknown(UnknownReason::ExponentsUndecided)
     );
-    assert!(!verdict.is_decided());
-    assert!(!verdict.left_covers_right());
 }
 
 #[test]
