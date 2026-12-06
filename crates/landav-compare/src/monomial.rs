@@ -99,12 +99,16 @@ impl Monomial {
     ///
     /// Steps 2 and 3 treat distinct atoms as **independent**, which is what
     /// makes a componentwise comparison sound. That holds for distinct
-    /// variables, and for logarithms of distinct variables, but *not* for
-    /// logarithms of compound arguments: `log(n*m)` is `log n + log m`, so it
-    /// dominates `log n` rather than being independent of it, and a
+    /// variables and for logarithms of distinct variables. It does *not* hold
+    /// for a logarithm of a compound argument: `log(n*m)` is `log n + log m`,
+    /// so it dominates `log n` rather than being independent of it, and a
     /// componentwise test would call them incomparable - a false claim rather
-    /// than a missing one. So a logarithm over anything but a bare variable
-    /// refuses, and so does a monomial carrying more than one exponential.
+    /// than a missing one.
+    ///
+    /// Rather than refuse those, [`crate::expansion`] rewrites them, so every
+    /// logarithm reaching this function has a bare variable inside it. The
+    /// check in [`Self::refusal`] is what holds that invariant for a monomial
+    /// assembled by hand rather than expanded.
     #[must_use]
     pub fn compare(&self, other: &Self) -> MonomialOrder {
         match self.level().cmp(&other.level()) {
@@ -152,10 +156,24 @@ impl Monomial {
     /// Why this monomial cannot take part in a componentwise comparison, if it
     /// cannot. See [`Monomial::compare`] for the reasoning.
     fn refusal(&self) -> Option<UnknownReason> {
+        use landav_bound::{BoundKind, TransKind};
+
         self.factors.keys().find_map(|atom| match atom {
-            Atom::Log { arg } if !matches!(arg.bound().kind(), landav_bound::BoundKind::Var(_)) => {
-                Some(UnknownReason::LogArgumentUndecided)
-            }
+            Atom::Log { arg } => match arg.bound().kind() {
+                // The invariant `crate::expansion` establishes.
+                BoundKind::Var(_) => None,
+                // The one shape expansion leaves compound, so that a term the
+                // comparison does not need cannot sink the whole answer.
+                BoundKind::Trans {
+                    kind: TransKind::Log,
+                    ..
+                } => Some(UnknownReason::NestedLogarithm),
+                // Not reachable from `crate::compare`, which normalises every
+                // other argument shape away. Reachable here because `Monomial`
+                // is public and `multiply` takes any atom, and a wrong answer
+                // from a hand-built monomial would be worse than a refusal.
+                _ => Some(UnknownReason::LogArgumentUndecided),
+            },
             _ => None,
         })
     }
