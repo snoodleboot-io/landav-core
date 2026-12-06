@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/landav-bound",
+    "crates/landav-compare",
     "crates/landav-calibrate",
     "crates/landav-its",
     "crates/landav-solvers",
@@ -22,6 +23,7 @@ authors = ["Landav contributors"]
 
 [workspace.dependencies]
 landav-bound = { path = "crates/landav-bound", version = "0.0.0" }
+landav-compare = { path = "crates/landav-compare", version = "0.0.0" }
 landav-calibrate = { path = "crates/landav-calibrate", version = "0.0.0" }
 landav-engine = { path = "crates/landav-engine", version = "0.0.0" }
 landav-fdk = { path = "crates/landav-fdk", version = "0.0.0" }
