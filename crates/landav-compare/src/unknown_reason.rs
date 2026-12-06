@@ -98,6 +98,25 @@ pub enum UnknownReason {
          which this algebra cannot represent"
     )]
     FractionalPower,
+    /// An exponent that still carries a logarithm no rewrite normalised.
+    ///
+    /// `b^(x + y)`, `b^max(x, y)` and `b^(log_c x)` are all broken up, but a
+    /// logarithm can sit in a shape none of them reach - `b^(3 * log n)`,
+    /// where the constant factor makes the exponent a `Prod`. Taking the
+    /// whole exponent as an [`crate::Atom::Exp`] would put a quantity that is
+    /// polynomial into the exponential stratum, where the stratum test alone
+    /// separates it from every polynomial, so it refuses instead. `LAN-138`.
+    #[error(
+        "an exponent carries a logarithm in a form this comparator does not \
+         normalise, so its degree is unknown"
+    )]
+    UnnormalisedLogarithmInExponent,
+    /// A monomial degree too large to hold exactly.
+    ///
+    /// `Monomial::multiply` saturates, and two different growth classes that
+    /// both saturate would compare `Equal`. Refused rather than clamped.
+    #[error("a monomial degree is too large to represent exactly")]
+    MonomialDegreeOverflow,
     /// Bases too large to multiply out exactly.
     ///
     /// Comparing `prod b^k` against `prod b'^k'` is an integer comparison, and

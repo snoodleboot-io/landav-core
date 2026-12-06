@@ -169,13 +169,39 @@ fn push_power(
     out: &mut Expanded,
     budget: ExpansionBudget,
 ) -> Result<(), UnknownReason> {
+    // `b^c` is a magnitude, and `b^0` is 1: either way `Theta(1)`.
+    //
+    // The caller folds a constant-class argument before calling here, but
+    // this function recurses through `Sum` and `Max` and so reaches terms the
+    // caller never saw. `2^(log n + 5)` is the shape that needs it: without
+    // this arm the `5` becomes an `Atom::Exp` over a constant, which sits in
+    // the exponential stratum, and the whole monomial - really `Theta(n)` -
+    // is then separated from every polynomial by the stratum test alone.
+    //
+    // Checked syntactically rather than by expanding, because an exponential
+    // of an exponential would expand once per level of nesting on top of the
+    // caller's own expansion, and a refusal has to stay cheap.
+    if let BoundKind::Const(_) = arg.kind() {
+        out.push(Monomial::constant());
+        return Ok(());
+    }
+
     // `b^(x + y) = b^x * b^y`.
     if let BoundKind::Sum(terms) = arg.kind() {
         let mut product = vec![Monomial::constant()];
         for term in terms.as_slice() {
             let mut factor = Vec::new();
             push_power(base, term, &mut factor, budget)?;
-            product = distribute(&product, &factor, budget)?;
+            // An exponential is never the zero class: `b^0` is 1, not 0.
+            // `or_one` holds that invariant at the one place where losing it
+            // is fatal - an empty factor makes `distribute` return nothing,
+            // which annihilates every other term of the sum and reports the
+            // whole bound as costing nothing. That is what `2^(log(0*n) + m)`
+            // did: it is exactly `2^m`, and a declared `O(1)` passed against
+            // it. The arms above now each contribute at least one monomial,
+            // so this is a guard rather than the fix, and it is here because
+            // this is where the damage would be done.
+            product = distribute(&product, &or_one(factor), budget)?;
         }
         out.extend(product);
         return Ok(());
@@ -201,12 +227,46 @@ fn push_power(
         // `b^(log_c x)` with `b = c^k` is `x^k`, so the answer is the
         // logarithm's own argument, expanded and raised to `k`.
         let mut product = vec![Monomial::constant()];
-        let factor = expand(logged, budget)?;
+        // `or_one` for the same reason as above: `log(0 * n)` is `0` and
+        // `b^0` is 1, so a zero-class argument is a constant here, not an
+        // absence.
+        let factor = or_one(expand(logged, budget)?);
+        // `distribute` adds exponents, so `exponent` passes of it multiply
+        // every exponent in `factor` by `exponent`. `Monomial::multiply`
+        // saturates, and two *different* growth classes that both saturate
+        // compare `Equal` - a decided wrong answer, and the only way this
+        // crate can call two unequal classes the same. Nesting is what
+        // reaches it: each `b^(log_c x)` level multiplies by up to 31, so
+        // thirteen levels of `2^31^(log_2 ...)` passes `u64::MAX`.
+        let ceiling = u64::MAX / u64::from(exponent);
+        if factor
+            .iter()
+            .any(|monomial| monomial.factors().values().any(|degree| *degree > ceiling))
+        {
+            return Err(UnknownReason::MonomialDegreeOverflow);
+        }
         for _ in 0..exponent {
             product = distribute(&product, &factor, budget)?;
         }
         out.extend(product);
         return Ok(());
+    }
+
+    // The rewrites above turn an exponent that *contains* a logarithm into a
+    // power. What reaches here still carrying one is a shape none of them
+    // cover - `b^(3 * log n)` is the simplest, because a constant factor
+    // makes the exponent a `Prod` and only `Sum` and `Max` are broken up.
+    // Building an `Atom::Exp` over it puts a polynomial quantity in the
+    // exponential stratum, where the stratum test alone separates it from
+    // every polynomial: `2^(3 * log n)` is `Theta(n^3)` and was reported as
+    // dominating `n^5`.
+    //
+    // A refusal is the sound answer available here. The rewrite that would
+    // decide it is `b^(c * x) = (b^c)^x`, which needs `b^c` to be a `Base`
+    // and `c` to be bounded; it belongs with the rest of the normalisation,
+    // not bolted onto the guard that stops the wrong answer. `LAN-138`.
+    if contains_logarithm(arg) {
+        return Err(UnknownReason::UnnormalisedLogarithmInExponent);
     }
 
     let mut monomial = Monomial::constant();
@@ -219,6 +279,40 @@ fn push_power(
     );
     out.push(monomial);
     Ok(())
+}
+
+/// `monomials`, or the constant class if it is the zero class.
+///
+/// Only ever applied to an exponent's contribution, where the zero class is
+/// not a possible answer: `b^0` is 1.
+fn or_one(monomials: Expanded) -> Expanded {
+    if monomials.is_empty() {
+        return vec![Monomial::constant()];
+    }
+    monomials
+}
+
+/// Whether `bound` has a `log` anywhere inside it.
+///
+/// Bounded by `landav_bound::MAX_DEPTH`, which every `Bound` carries a
+/// constructor-computed depth against.
+fn contains_logarithm(bound: &Bound) -> bool {
+    match bound.kind() {
+        BoundKind::Const(_) | BoundKind::Var(_) => false,
+        BoundKind::Sum(terms) | BoundKind::Prod(terms) => {
+            terms.as_slice().iter().any(contains_logarithm)
+        }
+        BoundKind::Max(terms) => terms.as_slice().iter().any(contains_logarithm),
+        BoundKind::Trans {
+            kind: TransKind::Log,
+            ..
+        } => true,
+        BoundKind::Trans {
+            kind: TransKind::Pow,
+            arg,
+            ..
+        } => contains_logarithm(arg),
+    }
 }
 
 /// `k` such that `root^k == power`, if there is one.

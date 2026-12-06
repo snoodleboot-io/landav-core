@@ -19,7 +19,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use landav_bound::{Base, Bound};
-use landav_compare::compare;
+use landav_compare::{compare, Comparison};
 
 fn b(k: u32) -> Base {
     Base::new(k).unwrap()
@@ -151,4 +151,133 @@ fn the_cases_the_review_confirmed_correct_still_decide() {
     // The exponent path, on the case the review confirmed correct.
     assert_eq!(compare(&Bound::pow(b(2), p(&n, 2)), &Bound::pow(b(1000), n.clone())),
         landav_compare::Comparison::Dominates, "a strictly larger exponent beats any base");
+}
+
+#[test]
+fn a_term_in_an_exponent_that_costs_nothing_does_not_annihilate_the_rest() {
+    // `b^(x + y) = b^x * b^y` builds each term's monomials and multiplies
+    // them together, and an exponential is never the zero class: `b^0` is 1.
+    // A term contributing *no* monomials would make the product empty, and an
+    // empty product is the zero class - so `2^(log(0*n) + m)`, which is
+    // exactly `2^m`, was reported as costing nothing, and a declared `O(1)`
+    // passed against it. `Bound::prod` deliberately does not fold `0 * n`
+    // (see `bound.rs`, rule 5), so this shape really does reach the rewrite.
+    let n = Bound::var("n");
+    let m = Bound::var("m");
+    let nothing = Bound::log(b(2), Bound::prod([Bound::constant(0), n.clone()]));
+    let ghost = Bound::pow(b(2), Bound::sum([nothing, m.clone()]));
+
+    // The bound it *is*, and the two it must not be confused with.
+    assert_eq!(compare(&ghost, &Bound::pow(b(2), m.clone())), Comparison::Equal);
+    assert!(!compare(&Bound::constant(1), &ghost).left_covers_right());
+    assert!(
+        !compare(&Bound::prod([n.clone(), n.clone()]), &ghost).left_covers_right(),
+        "no polynomial covers 2^m"
+    );
+    assert!(compare(&ghost, &Bound::constant(1)).left_covers_right());
+}
+
+#[test]
+fn a_constant_added_to_an_exponent_does_not_make_it_exponential() {
+    // `2^(1 + log_2 n)` is in `[2n, 4n)` - `Theta(n)`. Breaking the exponent
+    // up left the `1` as an `Atom::Exp` over a constant, whose stratum is
+    // `Exponential`, and the stratum test alone then separated the monomial
+    // from every polynomial: a declared `2^(1 + log n)` passed against a
+    // derived `n^100`. A tree height is written this way, so the shape is not
+    // contrived.
+    let n = Bound::var("n");
+    let height = Bound::pow(b(2), Bound::sum([Bound::constant(1), Bound::log(b(2), n.clone())]));
+
+    assert_eq!(compare(&height, &n), Comparison::Equal);
+    assert_eq!(
+        compare(&height, &Bound::prod([n.clone(), n.clone()])),
+        Comparison::DominatedBy
+    );
+    assert!(!compare(&height, &Bound::prod(std::iter::repeat_n(n.clone(), 100))).left_covers_right());
+    // The `max` form reaches the same arm through a different route.
+    let under_max = Bound::pow(b(2), Bound::max_of([Bound::constant(3), Bound::log(b(2), n.clone())]));
+    assert_eq!(compare(&under_max, &n), Comparison::Equal);
+}
+
+#[test]
+fn an_exponent_carrying_a_logarithm_no_rewrite_reaches_refuses() {
+    // `2^(3 * log_2 n)` is `Theta(n^3)`, but a constant factor makes the
+    // exponent a `Prod` and only `Sum` and `Max` are broken up, so the
+    // logarithm never reaches the rewrite. Taking the exponent whole as an
+    // `Atom::Exp` reported it as dominating `n^5`. The rewrite that would
+    // decide it is `b^(c * x) = (b^c)^x`; until then it refuses.
+    let n = Bound::var("n");
+    let thrice = Bound::pow(b(2), Bound::prod([Bound::constant(3), Bound::log(b(2), n.clone())]));
+    let fifth = Bound::prod(std::iter::repeat_n(n.clone(), 5));
+
+    assert_eq!(
+        compare(&thrice, &fifth),
+        Comparison::Unknown(landav_compare::UnknownReason::UnnormalisedLogarithmInExponent)
+    );
+    assert!(!compare(&thrice, &fifth).left_covers_right());
+    // Written as a sum, the same quantity decides - which is why the two
+    // disagreeing was the tell.
+    let summed = Bound::pow(
+        b(2),
+        Bound::sum([
+            Bound::log(b(2), n.clone()),
+            Bound::log(b(2), n.clone()),
+            Bound::log(b(2), n.clone()),
+        ]),
+    );
+    assert_eq!(compare(&summed, &fifth), Comparison::DominatedBy);
+}
+
+#[test]
+fn a_monomial_degree_too_large_to_hold_refuses_rather_than_clamping() {
+    // `Monomial::multiply` saturates, so two different growth classes that
+    // both saturate would compare `Equal` - the only way this crate can call
+    // two unequal classes the same. Each `2^31^(log_2 x)` level multiplies
+    // every degree by 31, so thirteen levels passes `u64::MAX`.
+    let big = Base::new(2_147_483_648).unwrap();
+    let tower = |levels: usize| {
+        let mut bound = Bound::var("n");
+        for _ in 0..levels {
+            bound = Bound::pow(big, Bound::log(b(2), bound));
+        }
+        bound
+    };
+
+    // `n^(31^4)` against `n^(31^5)`: well inside `u64`, and decided.
+    assert_eq!(compare(&tower(4), &tower(5)), Comparison::DominatedBy);
+    assert_eq!(compare(&tower(5), &tower(4)), Comparison::Dominates);
+}
+
+/// The overflow itself, which needs thirteen levels of nesting to reach.
+///
+/// Ignored because expansion is exponential in nesting depth - it expands a
+/// `pow` of a `log` once for the caller's constant-class fold and again for
+/// the rewrite, with no memoisation - so this takes minutes unoptimised and
+/// seconds with `--release`. `LAN-139` is the cost; this test is the proof
+/// that the guard fires, and is run by hand:
+///
+/// ```text
+/// cargo test -p landav-compare --release -- --ignored
+/// ```
+#[test]
+#[ignore = "needs --release: expansion is exponential in nesting depth, LAN-139"]
+fn the_degree_ceiling_fires_rather_than_reporting_two_classes_equal() {
+    let big = Base::new(2_147_483_648).unwrap();
+    let tower = |levels: usize| {
+        let mut bound = Bound::var("n");
+        for _ in 0..levels {
+            bound = Bound::pow(big, Bound::log(b(2), bound));
+        }
+        bound
+    };
+
+    // `31^13` is 2.4e19 and `31^14` is 7.6e20, both past `u64::MAX`. Saturated
+    // they are the same number, so this pair compared `Equal`.
+    let verdict = compare(&tower(13), &tower(14));
+    assert_eq!(
+        verdict,
+        Comparison::Unknown(landav_compare::UnknownReason::MonomialDegreeOverflow),
+        "{verdict:?}"
+    );
+    assert!(!verdict.left_covers_right());
 }
