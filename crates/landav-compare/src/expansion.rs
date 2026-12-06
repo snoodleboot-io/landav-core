@@ -166,6 +166,21 @@ fn push_logarithm(
         });
     }
 
+    // The same fold [`push_monomials`] applies to a transcendental over a
+    // constant-class argument, applied again at every level of the descent.
+    //
+    // It is needed here and not only at the top because `log(a * b) = log a +
+    // log b` is false at `a = 0`: the left is `log 0`, which this algebra
+    // clamps to zero, and the right is `log b`. `Bound::prod` does not fold
+    // `0 * n` - at `n = omega` the product is `omega` - so `log(0 * n + m)`
+    // reaches this walk with a factor that contributes nothing, and without
+    // this check it would contribute a `log n` the bound does not have.
+    let inner = expand(arg, budget)?;
+    if inner.iter().all(|monomial| monomial.factors().is_empty()) {
+        out.push(Monomial::constant());
+        return Ok(());
+    }
+
     match arg.kind() {
         // `log(a * b) = log a + log b`, and `log(a + b)` is `log(max(a, b))`
         // to within `log 2`, which is `max(log a, log b)`. A sum and a maximum

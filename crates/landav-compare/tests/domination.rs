@@ -13,7 +13,11 @@
 //! | a larger base dominates | [`a_larger_base_dominates_a_smaller_one_over_the_same_exponent`] |
 //! | bases multiply out | [`two_exponentials_over_one_exponent_compare_by_their_bases`] |
 //! | a larger exponent beats any base | [`a_strictly_larger_exponent_dominates_whatever_the_bases_are`] |
-//! | incomparable exponents are incomparable exponentials | [`exponentials_with_incomparable_exponents_are_incomparable`] |
+//! | a sum in an exponent does not settle the bases | [`a_sum_in_an_exponent_refuses_because_the_bases_still_decide`] |
+//! | an exponent larger in only some atoms refuses | [`an_exponent_larger_in_only_some_atoms_refuses`] |
+//! | incomparable exponents refuse rather than inheriting a coverage gap | [`exponentials_with_incomparable_exponents_refuse`] |
+//! | a zero factor in a logarithm contributes nothing | [`a_zero_factor_inside_a_logarithm_contributes_nothing`] |
+//! | nested exponentials refuse instead of running away | [`deeply_nested_exponentials_refuse_rather_than_running_away`] |
 //! | a constant inside an exponent is not discarded | [`exponents_of_one_class_but_no_known_value_refuse`] |
 //! | an exponential gap is not closed on trust | [`unequal_exponentials_beside_unequal_factors_refuse`] |
 //! | a logarithm of a product splits | [`a_logarithm_of_a_product_dominates_a_logarithm_of_one_factor`], [`a_logarithm_of_a_product_equals_the_sum_of_the_logarithms`] |
@@ -265,16 +269,99 @@ fn a_strictly_larger_exponent_dominates_whatever_the_bases_are() {
 }
 
 #[test]
-fn exponentials_with_incomparable_exponents_are_incomparable() {
-    // `n^2*m` and `n*m^2` cross, so `2^(n^2*m)` and `3^(n*m^2)` cross too: the
-    // difference of the logarithms is unbounded in both directions. This is a
-    // proved negative result, not a refusal.
+fn a_sum_in_an_exponent_refuses_because_the_bases_still_decide() {
+    // `2^(n+m)` against `3^n`. `n+m` *dominates* `n` in this comparator's
+    // sense - the `m` term is uncovered - but domination means "covers", not
+    // "outgrows": hold `m` fixed and `(n+m)/n` tends to 1, leaving `2^n`
+    // against `3^n`, which the right wins. At large `m` the left wins. So the
+    // pair is incomparable, and reading the exponents' `Dominates` as a win
+    // for the left would be a false pass of a `@cost` contract.
+    let left = Bound::pow(base(2), Bound::sum([n(), m()]));
+    let right = Bound::pow(base(3), n());
+
+    let verdict = compare(&left, &right);
+    assert!(!verdict.is_decided(), "{verdict:?}");
+    assert!(
+        !verdict.left_covers_right(),
+        "a contract must not pass on this: {verdict:?}"
+    );
+    // And the same the other way round, which would be a false violation.
+    assert!(!compare(&right, &left).is_decided());
+}
+
+#[test]
+fn an_exponent_larger_in_only_some_atoms_refuses() {
+    // `2^(n^2*m)` against `3^(n^2)`. The exponent `n^2*m` dominates `n^2`, and
+    // again that is not enough: at `m = 1` the exponents are equal and the
+    // comparison is `2^(n^2)` against `3^(n^2)`, which the right wins. The
+    // rule needs every atom's exponent strictly larger - `m` included, where
+    // `n^2` has exponent zero.
+    let left = Bound::pow(base(2), Bound::prod([n(), n(), m()]));
+    let right = Bound::pow(base(3), power(&n(), 2));
+
+    assert!(!compare(&left, &right).is_decided());
+    assert!(!compare(&left, &right).left_covers_right());
+}
+
+#[test]
+fn exponentials_with_incomparable_exponents_refuse() {
+    // `n^2*m` and `n*m^2` cross, so the exponentials cross too - but saying so
+    // would rest on this comparator's own incomparability, which asks whether
+    // a *single* monomial covers another and so reports some genuinely
+    // dominated pairs as incomparable. Inheriting that into a proved negative
+    // result would turn an incompleteness into a wrong answer, so this
+    // refuses.
     let left = Bound::pow(base(2), Bound::prod([n(), n(), m()]));
     let right = Bound::pow(base(3), Bound::prod([n(), m(), m()]));
 
     let verdict = compare(&left, &right);
-    assert!(matches!(verdict, Comparison::Incomparable(_)), "{verdict:?}");
-    assert!(verdict.is_decided(), "a negative result is not a refusal");
+    assert!(!verdict.is_decided(), "{verdict:?}");
+}
+
+#[test]
+fn a_zero_factor_inside_a_logarithm_contributes_nothing() {
+    // `0 * n + m` is `m`, so its logarithm is `log m`. The identity
+    // `log(a*b) = log a + log b` is false at `a = 0`, and `Bound::prod` does
+    // not fold `0 * n` away - at `n = omega` the product is `omega` - so the
+    // normalising walk has to re-apply the constant fold at every level or it
+    // invents a `log n`.
+    let zero_times_n = Bound::prod([Bound::zero(), n()]);
+    let folded = Bound::log(base(2), Bound::sum([zero_times_n, m()]));
+    let plain = Bound::log(base(2), m());
+
+    assert_eq!(compare(&folded, &plain), Comparison::Equal, "spurious factor");
+
+    // The reversed verdict this used to produce, via the exponent path:
+    // `2^(log m)` is `Theta(m)` and `3^(log m)` is larger, so the left is
+    // dominated and must never be reported as dominating.
+    let two_to_it = Bound::pow(base(2), folded);
+    let three_to_plain = Bound::pow(base(3), plain);
+    assert!(!compare(&two_to_it, &three_to_plain).left_covers_right());
+}
+
+#[test]
+fn deeply_nested_exponentials_refuse_rather_than_running_away() {
+    // Each level of exponent comparison runs a whole bound comparison, which
+    // checks coverage both ways, so nesting at least doubles the work.
+    // `MAX_DEPTH` caps the chain and not the branching; the recursion
+    // allowance is what keeps this from running for longer than anyone waits.
+    let tower = |leaf: Bound| {
+        let mut built = leaf;
+        for _ in 0..24 {
+            built = Bound::pow(base(2), built);
+        }
+        built
+    };
+
+    let started = std::time::Instant::now();
+    let verdict = compare(&tower(n()), &tower(m()));
+    let took = started.elapsed();
+
+    assert!(!verdict.is_decided(), "{verdict:?}");
+    assert!(
+        took < std::time::Duration::from_secs(2),
+        "a refusal must be cheap, took {took:?}"
+    );
 }
 
 #[test]
@@ -291,6 +378,7 @@ fn exponents_of_one_class_but_no_known_value_refuse() {
         verdict,
         Comparison::Unknown(UnknownReason::ExponentsOnlyAsymptoticallyEqual)
     );
+    assert!(!verdict.left_covers_right());
 }
 
 #[test]

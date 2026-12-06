@@ -64,6 +64,16 @@ pub enum UnknownReason {
         "two exponentials differ and so do the factors beside them, which this          release decides only when the factors agree"
     )]
     ExponentialCofactorDiffers,
+    /// Nested exponentials deeper than the recursion allowance.
+    ///
+    /// Comparing exponents recurses into a whole bound comparison, which runs
+    /// its own coverage check both ways, so each level of nesting at least
+    /// doubles the work. `landav_bound::MAX_DEPTH` caps the chain and not the
+    /// branching, so the allowance is what keeps a power tower from running
+    /// for longer than anyone will wait. See
+    /// [`crate::ExpansionBudget::recursion`].
+    #[error("two exponentials are nested more deeply than this comparator will follow")]
+    ExponentNestingTooDeep,
     /// Bases too large to multiply out exactly.
     ///
     /// Comparing `prod b^k` against `prod b'^k'` is an integer comparison, and
