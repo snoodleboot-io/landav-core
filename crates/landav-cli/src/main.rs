@@ -45,6 +45,7 @@ mod check;
 mod cli;
 mod config;
 mod contract;
+mod contract_tally;
 mod derived;
 mod diagnostic;
 mod diff;

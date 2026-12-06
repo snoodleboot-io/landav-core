@@ -154,6 +154,31 @@ pub struct Summary {
     pub findings: usize,
     pub suppressed: usize,
     pub stale_waivers: usize,
+    /// `@cost` declarations this run read. `LAN-9`; new fields, no bump.
+    ///
+    /// Always present, including on a run that saw none, which is where this
+    /// differs from the text summary's clause. The text line is read by a
+    /// person and stays silent rather than carrying a `0 of 0` nobody asked
+    /// for; these are read by a gate, and a field that appears only once
+    /// something has gone wrong is a field no gate can be written against -
+    /// the argument [`Self::unreadable_files`] already carries.
+    pub contracts_declared: usize,
+    /// Of [`Self::contracts_declared`], how many held.
+    pub contracts_honoured: usize,
+    /// Declarations the derived bound exceeds, or whose shape it crosses.
+    ///
+    /// Apart from [`Self::contracts_not_checked`] because they are different
+    /// jobs: this one is a disagreement between the code and its author, and
+    /// one of the two has to change. See [`crate::contract_tally`].
+    pub contracts_violated: usize,
+    /// Declarations that are not a readable bound.
+    pub contracts_unreadable: usize,
+    /// Declarations this run could not settle either way.
+    ///
+    /// This tool's shortfall rather than the author's, and nothing in their
+    /// code will clear it. Counted because a gate that cannot distinguish it
+    /// from a violation cannot tell a slow function from an unanalysed one.
+    pub contracts_not_checked: usize,
 }
 
 /// The resource a run was asked about, and its status in this build.

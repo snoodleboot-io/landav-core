@@ -263,8 +263,10 @@ fn analyse(
 
     let mut findings = 0usize;
     let mut inconclusive = 0usize;
-    // Declarations that did not pass. See `classify` for why they rank first.
-    let mut contracts_failed = 0usize;
+    // Every declaration the run saw, by verdict. `classify` says why a
+    // failure ranks first; `ContractTally::clause` says why the summary needs
+    // more than the failure count.
+    let mut contracts = crate::contract_tally::ContractTally::default();
     let mut statements = 0usize;
     let mut waived = Tally::default();
     let mut coverage = Coverage::new();
@@ -314,7 +316,7 @@ fn analyse(
                     &mut Counts {
                         coverage: &mut coverage,
                         analysed: &mut analysed,
-                        contracts_failed: &mut contracts_failed,
+                        contracts: &mut contracts,
                     },
                     &mut report,
                     bounds,
@@ -422,6 +424,7 @@ fn analyse(
         &coverage,
         analysed,
         &walk.skipped,
+        &contracts,
     );
     // Printed *after* the summary rather than before it, so that the summary
     // remains the first `landav:` line of the run — a contract the suppression
@@ -446,7 +449,7 @@ fn analyse(
             inconclusive,
             unaccounted,
             detail && !coverage.is_complete(),
-            contracts_failed,
+            contracts.failed(),
         )
     } else {
         Outcome::Failed
@@ -482,6 +485,11 @@ fn analyse(
                 findings,
                 suppressed: waived.suppressed(),
                 stale_waivers: waived.stale(),
+                contracts_declared: contracts.declared(),
+                contracts_honoured: contracts.honoured(),
+                contracts_violated: contracts.violated(),
+                contracts_unreadable: contracts.unreadable(),
+                contracts_not_checked: contracts.not_checked(),
             },
             &walk.problems,
         );
@@ -1045,8 +1053,8 @@ struct Counts<'a> {
     coverage: &'a mut Coverage,
     /// Functions the engine reached a conclusion about.
     analysed: &'a mut usize,
-    /// `@cost` declarations that did not pass. `LAN-9`.
-    contracts_failed: &'a mut usize,
+    /// Every `@cost` declaration met, by verdict. `LAN-9`.
+    contracts: &'a mut crate::contract_tally::ContractTally,
 }
 
 fn accumulate<W: std::io::Write>(
@@ -1120,11 +1128,14 @@ fn accumulate<W: std::io::Write>(
         // not hold must fail the build whatever the output format.
         let contract = function.declared().map(|declaration| {
             let verdict = crate::contract::check(declaration, derived.as_ref());
+            // Recorded whatever it was. The summary names how many
+            // declarations *held*, so counting only the failures would leave
+            // it with no denominator.
+            counts.contracts.record(&verdict);
             // Printed whatever `--bounds` said and whatever the output
             // format is: the author declared this bound, so the run owes them
             // a sentence about it rather than only an exit code.
             if verdict.fails() {
-                *counts.contracts_failed += 1;
                 let at = function.location();
                 report.line(format_args!(
                     "{}:{}:{}: contract {}: `@cost(\"{}\")` on {}: {}",
@@ -1670,9 +1681,10 @@ fn summarise<W: std::io::Write>(
     coverage: &Coverage,
     analysed: usize,
     skipped: &[crate::sources::Skipped],
+    contracts: &crate::contract_tally::ContractTally,
 ) {
     report.line(format_args!(
-        "landav: {} analysed under {} — {} finding(s), {} suppressed, {}, {} inconclusive;{} \
+        "landav: {} analysed under {} — {} finding(s), {} suppressed, {}, {} inconclusive;{}{} \
          {}; {}; resource: {}; configuration: {}{}",
         plural(sources.len(), "file"),
         target.display(),
@@ -1680,6 +1692,7 @@ fn summarise<W: std::io::Write>(
         waived.suppressed,
         plural(waived.stale, "stale waiver"),
         inconclusive,
+        contracts_clause(contracts),
         trust_clause(derivation.trust),
         coverage_clause(coverage, inconclusive),
         engine_reach(analysed, coverage.units()),
@@ -1687,6 +1700,18 @@ fn summarise<W: std::io::Write>(
         config.source(),
         skipped_clause(skipped)
     ));
+}
+
+/// The clause counting `@cost` declarations, placed with the other counts.
+///
+/// Beside the failure counts rather than at the end of the line, because a
+/// failed contract is why the run exited non-zero and the reader looking for
+/// that reason starts at the left. Empty on a run that saw no declaration -
+/// see [`crate::contract_tally::ContractTally::clause`].
+fn contracts_clause(contracts: &crate::contract_tally::ContractTally) -> String {
+    contracts
+        .clause()
+        .map_or_else(String::new, |clause| format!(" {clause};"))
 }
 
 /// The clause counting what the walk declined to enter, by kind.

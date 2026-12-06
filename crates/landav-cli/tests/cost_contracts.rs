@@ -13,6 +13,8 @@
 //! | an unchecked declaration fails closed | [`a_declaration_on_an_underivable_function_fails_closed`] |
 //! | a partial bound still convicts when the derived part alone breaks it | [`a_partial_bound_whose_derived_part_breaks_the_contract_is_a_violation`] |
 //! | no declaration means no contract block | [`a_function_without_a_declaration_carries_no_contract`] |
+//! | the summary says why the run failed | [`the_summary_line_accounts_for_a_failed_contract`] |
+//! | a run with no declaration reads as it always did | [`a_run_with_no_declaration_adds_nothing_to_the_summary`] |
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -210,6 +212,82 @@ fn a_partial_bound_whose_derived_part_breaks_the_contract_is_a_violation() {
         run.stdout
     );
     assert_ne!(run.code, 0, "{}", run.output());
+}
+
+#[test]
+fn the_summary_line_accounts_for_a_failed_contract() {
+    // Arrange — a failed contract is its own outcome and not a finding, so
+    // without this clause the summary read `0 finding(s), ..., 0 inconclusive`
+    // beside exit 1, which reads as a defect in the tool. The summary is one
+    // line and often the only line read.
+    let project = Project::new().unwrap();
+    let target = project
+        .write(
+            "quadratic.py",
+            "@cost(\"n\")\ndef pairs(n: int) -> int:\n    total = 0\n    for _ in range(n):\n        for _ in range(n):\n            total += 1\n    return total\n",
+        )
+        .unwrap();
+
+    // Act
+    let run = project.check(&target, &[]).unwrap();
+
+    // Assert
+    let summary = run
+        .stdout
+        .lines()
+        .chain(run.stderr.lines())
+        .find(|line| line.starts_with("landav:"))
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        summary.contains("contracts: 0 of 1 honoured (1 violated)"),
+        "the summary must account for the exit code: {summary}"
+    );
+    assert_ne!(run.code, 0, "{}", run.output());
+}
+
+#[test]
+fn a_run_with_no_declaration_adds_nothing_to_the_summary() {
+    // A project that has not adopted contracts reads the summary it always
+    // read, rather than a `0 of 0` nobody asked for.
+    let project = Project::new().unwrap();
+    let target = project
+        .write(
+            "plain.py",
+            "def walk(n: int) -> int:\n    total = 0\n    for _ in range(n):\n        total += 1\n    return total\n",
+        )
+        .unwrap();
+
+    let run = project.check(&target, &[]).unwrap();
+
+    assert!(
+        !run.stdout.contains("contracts:") && !run.stderr.contains("contracts:"),
+        "{}",
+        run.output()
+    );
+    assert_eq!(run.code, 0, "{}", run.output());
+}
+
+#[test]
+fn a_declaration_that_holds_is_still_counted_in_the_summary() {
+    // On the line from the first declaration onward, so a CI job watching the
+    // number sees it the day it drops.
+    let project = Project::new().unwrap();
+    let target = project
+        .write(
+            "linear.py",
+            "@cost(\"n^2\")\ndef walk(n: int) -> int:\n    total = 0\n    for _ in range(n):\n        total += 1\n    return total\n",
+        )
+        .unwrap();
+
+    let run = project.check(&target, &[]).unwrap();
+
+    assert!(
+        run.output().contains("contracts: 1 of 1 honoured"),
+        "{}",
+        run.output()
+    );
+    assert_eq!(run.code, 0, "{}", run.output());
 }
 
 #[test]
