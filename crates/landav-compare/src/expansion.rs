@@ -6,6 +6,7 @@ use landav_bound::{Base, Bound, BoundKind, Nat, TransKind};
 use crate::atom::Atom;
 use crate::canonical_key::CanonicalKey;
 use crate::expansion_budget::ExpansionBudget;
+use crate::growth::{Growth, growth};
 use crate::monomial::Monomial;
 use crate::unknown_reason::UnknownReason;
 
@@ -103,16 +104,28 @@ fn push_monomials(
             out.extend(product);
         }
         BoundKind::Trans { kind, base, arg } => {
-            let inner = expand(arg, budget)?;
             // A transcendental over something that does not grow is itself a
             // constant: `2^3` and `log(7)` are both magnitudes, and the smart
             // constructors have already folded the ones with literal
-            // arguments. What reaches here with a constant expansion is an
-            // argument that is symbolic but bounded, and the same reasoning
-            // applies.
-            if inner.iter().all(|monomial| monomial.factors().is_empty()) {
-                out.push(Monomial::constant());
-                return Ok(());
+            // arguments. What reaches here bounded is an argument that is
+            // symbolic but does not grow, and the same reasoning applies.
+            //
+            // `pow` and `log` part company on a *zero* argument, which is why
+            // `growth` answers three ways and not two: `b^0` is 1, the
+            // constant class, while `log(0)` is `ceil(log_b(max(1, 0)))` = 0,
+            // the zero class. Reading both as constant let `log(0 * n) * m`
+            // expand as `Theta(m)` when it is identically zero. `LAN-142`.
+            match (kind, growth(arg)) {
+                (TransKind::Pow, inner) if inner.is_bounded() => {
+                    out.push(Monomial::constant());
+                    return Ok(());
+                }
+                (TransKind::Log, Growth::Zero) => return Ok(()),
+                (TransKind::Log, Growth::Bounded) => {
+                    out.push(Monomial::constant());
+                    return Ok(());
+                }
+                _ => {}
             }
             match kind {
                 // Normalised rather than taken as an atom whole. See
@@ -178,10 +191,10 @@ fn push_power(
     // the exponential stratum, and the whole monomial - really `Theta(n)` -
     // is then separated from every polynomial by the stratum test alone.
     //
-    // Checked syntactically rather than by expanding, because an exponential
-    // of an exponential would expand once per level of nesting on top of the
-    // caller's own expansion, and a refusal has to stay cheap.
-    if let BoundKind::Const(_) = arg.kind() {
+    // Classified rather than expanded, because expanding here would cost a
+    // pass per level of nesting on top of the caller's own and a refusal has
+    // to stay cheap. `LAN-139`.
+    if growth(arg).is_bounded() {
         out.push(Monomial::constant());
         return Ok(());
     }
@@ -356,8 +369,8 @@ fn push_logarithm(
         });
     }
 
-    // The same fold [`push_monomials`] applies to a transcendental over a
-    // constant-class argument, applied again at every level of the descent.
+    // The same fold [`push_monomials`] applies, re-applied at every level of
+    // the descent.
     //
     // It is needed here and not only at the top because `log(a * b) = log a +
     // log b` is false at `a = 0`: the left is `log 0`, which this algebra
@@ -365,10 +378,16 @@ fn push_logarithm(
     // `0 * n` - at `n = omega` the product is `omega` - so `log(0 * n + m)`
     // reaches this walk with a factor that contributes nothing, and without
     // this check it would contribute a `log n` the bound does not have.
-    let inner = expand(arg, budget)?;
-    if inner.iter().all(|monomial| monomial.factors().is_empty()) {
-        out.push(Monomial::constant());
-        return Ok(());
+    //
+    // A zero argument contributes nothing rather than a constant, because
+    // `log(0)` is 0 and not a magnitude. `LAN-142`.
+    match growth(arg) {
+        Growth::Zero => return Ok(()),
+        Growth::Bounded => {
+            out.push(Monomial::constant());
+            return Ok(());
+        }
+        Growth::Grows => {}
     }
 
     match arg.kind() {
@@ -401,8 +420,30 @@ fn push_logarithm(
         // so that a term the comparison does not need cannot sink it.
         BoundKind::Trans {
             kind: TransKind::Log,
+            arg: logged,
             ..
         } => {
+            // `log(log(b^y))` is `log(y)`, because the inner logarithm is not
+            // a logarithm at all when its argument is a power:
+            // `log(b^y) = y * log b` and `log b` is a constant this
+            // comparator discards.
+            //
+            // Normalising here rather than letting the nested atom stand is
+            // not a refinement, it is a soundness fix. The atom's stratum is a
+            // *guess* - `Atom::Log` is `Polylog` whatever is inside it - and
+            // `Monomial::compare` decides on the stratum before it consults
+            // `Monomial::refusal`, so the guess is acted on. That made
+            // `log(log(2^(2^(n^2))))`, which is exactly `n^2`, come back as
+            // dominated by a declared `n`. `LAN-141`.
+            if let BoundKind::Trans {
+                kind: TransKind::Pow,
+                arg: exponent,
+                ..
+            } = logged.kind()
+            {
+                return push_logarithm(exponent, out, budget);
+            }
+
             let mut monomial = Monomial::constant();
             monomial.multiply(
                 Atom::Log {
