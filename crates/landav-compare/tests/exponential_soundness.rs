@@ -372,3 +372,174 @@ fn a_deeply_nested_power_of_a_logarithm_expands_cheaply() {
         "expansion must not be exponential in depth, took {elapsed:?}"
     );
 }
+
+#[test]
+fn a_verdict_a_variables_growth_contradicts_is_refused() {
+    // `Monomial::compare` decides on one Hardy level at a time and returns on
+    // the first that differs, so a variable appearing only at a lower level on
+    // the losing side was never consulted. `n^5` against `log m` returns at
+    // the polynomial level having never seen the `log m`, and `log m` cannot
+    // be covered by `n^5` because `m` grows while `n` stays put. `LAN-140`.
+    let n = Bound::var("n");
+    let m = Bound::var("m");
+    let pow = |x: &Bound, k: usize| Bound::prod(std::iter::repeat_n(x.clone(), k));
+    let log = |x: &Bound| Bound::log(b(2), x.clone());
+
+    let overlooked: Vec<(&str, Bound, Bound)> = vec![
+        ("n^5 vs log m", pow(&n, 5), log(&m)),
+        ("n^5 vs n*log m", pow(&n, 5), Bound::prod([n.clone(), log(&m)])),
+        ("2^n vs m^5", Bound::pow(b(2), n.clone()), pow(&m, 5)),
+        ("2^m vs n^5", Bound::pow(b(2), m.clone()), pow(&n, 5)),
+        (
+            // The one that rules out judging this by variable support alone:
+            // the left *does* mention `m`, and still loses in it.
+            "2^n*log m vs m^100",
+            Bound::prod([Bound::pow(b(2), n.clone()), log(&m)]),
+            pow(&m, 100),
+        ),
+    ];
+
+    for (name, left, right) in overlooked {
+        let verdict = compare(&left, &right);
+        // A proved negative, not a refusal: each side beats the other in a
+        // variable of its own, and that is a proof.
+        assert!(
+            matches!(verdict, Comparison::Incomparable(_)),
+            "{name} must be incomparable, got {verdict:?}"
+        );
+        assert!(!verdict.left_covers_right(), "{name} must not pass a contract");
+        assert!(!compare(&right, &left).left_covers_right(), "{name}, reversed");
+    }
+}
+
+#[test]
+fn two_exponentials_in_one_variable_are_left_to_the_bases() {
+    // The hole that stopped the per-variable rates being a lexicographic
+    // order. When both sides are exponential in `v` the exponentials dominate
+    // whatever sits beside them, so `v^2` against `v` is not the tie-break -
+    // the bases are, and a rate does not carry them.
+    //
+    // `eval`: at `v = 10` the left is 102_400 and the right is 10_485_760,
+    // and the gap widens, so the right dominates. A lexicographic rate would
+    // have claimed the opposite.
+    let v = Bound::var("v");
+    let left = Bound::prod([Bound::pow(b(2), v.clone()), v.clone(), v.clone()]);
+    let right = Bound::prod([Bound::pow(b(4), v.clone()), v.clone()]);
+
+    assert!(!compare(&left, &right).left_covers_right());
+    assert!(!compare(&left, &right).is_decided(), "the bases differ beneath unequal cofactors");
+}
+
+#[test]
+fn the_veto_does_not_fire_on_a_verdict_that_was_right() {
+    // The veto can only turn a decided verdict into a refusal, so the thing
+    // to check is that it leaves the decided cases alone. These are the ones
+    // the comparator exists to answer.
+    let n = Bound::var("n");
+    let m = Bound::var("m");
+    let pow = |x: &Bound, k: usize| Bound::prod(std::iter::repeat_n(x.clone(), k));
+    let log = |x: &Bound| Bound::log(b(2), x.clone());
+
+    // A larger stratum, and a larger degree inside one.
+    assert_eq!(compare(&Bound::pow(b(2), n.clone()), &pow(&n, 5)), Comparison::Dominates);
+    assert_eq!(compare(&pow(&n, 2), &Bound::prod([n.clone(), pow(&log(&n), 5)])), Comparison::Dominates);
+    // A logarithm is the whole difference.
+    assert_eq!(compare(&Bound::prod([n.clone(), log(&n)]), &n), Comparison::Dominates);
+    // An extra variable on the winning side is not a veto: it only helps.
+    assert_eq!(compare(&Bound::prod([n.clone(), m.clone()]), &log(&n)), Comparison::Dominates);
+    assert_eq!(
+        compare(&Bound::prod([n.clone(), Bound::pow(b(2), m.clone())]), &Bound::pow(b(2), m.clone())),
+        Comparison::Dominates
+    );
+    // Two spellings of one quantity still tie - the exponential component of
+    // a rate is a flag, so `2^n * 2^n` does not read as twice `4^n`.
+    assert_eq!(
+        compare(&pow(&Bound::pow(b(2), n.clone()), 2), &Bound::pow(b(4), n.clone())),
+        Comparison::Equal
+    );
+    // And a proved negative stays proved.
+    assert!(matches!(
+        compare(&Bound::prod([n.clone(), pow(&m, 2)]), &Bound::prod([pow(&n, 2), m.clone()])),
+        Comparison::Incomparable(_)
+    ));
+}
+
+#[test]
+fn a_growth_rate_is_only_consulted_where_every_atom_can_be_read() {
+    // `Rate` reads growth off the atoms, and the logarithmic component is the
+    // *syntactic* nesting depth. Expansion cancels `log(b^x)` where that
+    // identity reaches, but `log(log(2^n * k))` has the power inside a
+    // product, so nothing cancels and the atom is recorded two logarithms
+    // deep when it is `log(n + log k)` and grows like one.
+    //
+    // The rates then found a variable each side beat the other in - this
+    // comparison's strongest claim, a *proved* negative - on the strength of
+    // a number that was a fiction. `Monomial::refusal` already names that
+    // fragment, so it gates the rates. `LAN-140`.
+    let n = Bound::var("n");
+    let m = Bound::var("m");
+    let k = Bound::var("k");
+    let log = |x: &Bound| Bound::log(b(2), x.clone());
+    let exp = |x: &Bound| Bound::pow(b(2), x.clone());
+
+    // `log(2^n)` is `n` exactly, so the left is `k` times the right: at
+    // `n = 63` both are 3 at `k = 1`, and the left is 3000 at `k = 1000`.
+    // This was reported `Incomparable`, which the CLI turns into a contract
+    // violation - a declaration that holds, called broken.
+    let multiple = Bound::prod([k.clone(), log(&log(&log(&exp(&n))))]);
+    assert_eq!(compare(&multiple, &log(&log(&n))), Comparison::Dominates);
+
+    // Where the nest cannot be cancelled the answer is a refusal, which is
+    // sound. The truth here is `Dominates` - `log(n + log k) >= log n` - and
+    // giving that up is the price of not guessing.
+    let buried = log(&log(&Bound::prod([exp(&n), k.clone()])));
+    assert!(!compare(&buried, &log(&n)).is_decided());
+
+    // And the same gate on `escapes`, which is a second way to publish a
+    // proved negative: `log n` was proved to escape a side holding
+    // `log(log(2^n * k))`, which is itself `Theta(log n)`.
+    let side = Bound::sum([buried, log(&m)]);
+    assert!(!compare(&log(&n), &side).is_decided());
+}
+
+#[test]
+fn a_logarithm_of_a_power_cancels_at_any_depth_of_the_nest() {
+    // `LAN-141` cancelled `log(b^x)` one level in, which left
+    // `log(log(2^n))` - which is `log n` - counted as two logarithms deep.
+    // Depth is read as a growth rate, so a nest has to be cancelled all the
+    // way down. `LAN-140`.
+    let n = Bound::var("n");
+    let log = |x: &Bound| Bound::log(b(2), x.clone());
+    let exp = |x: &Bound| Bound::pow(b(2), x.clone());
+
+    assert_eq!(compare(&log(&exp(&n)), &n), Comparison::Equal);
+    // The cancellation's observable win: two levels down, the nest is gone
+    // entirely and the atom is an ordinary `log n`, so this is decided rather
+    // than refused as a nested logarithm.
+    assert_eq!(compare(&log(&log(&exp(&n))), &log(&n)), Comparison::Equal);
+
+    // Three levels down, cancelling leaves `log(log n)` - genuinely nested,
+    // so still unreadable and still refused. The point of cancelling was not
+    // to decide this pair but to stop the *depth* being wrong, because a
+    // wrong depth is what let the rates publish a false negative.
+    assert!(!compare(&log(&log(&log(&exp(&n)))), &log(&log(&n))).is_decided());
+}
+
+#[test]
+fn the_rates_still_answer_where_the_levels_refuse() {
+    // The gate must not take this away. Two sides exponential in the same
+    // variable with different bases are left to the base arithmetic, which
+    // refuses when the cofactors differ - but each side here is also
+    // unbounded in a variable the other never mentions, and that is a proof
+    // of incomparability regardless of the bases. `LAN-140`.
+    let v = Bound::var("v");
+    let w = Bound::var("w");
+    let k = Bound::var("k");
+
+    let verdict = compare(
+        &Bound::prod([Bound::pow(b(2), v.clone()), w.clone()]),
+        &Bound::prod([Bound::pow(b(4), v.clone()), k.clone()]),
+    );
+    assert!(matches!(verdict, Comparison::Incomparable(_)), "{verdict:?}");
+    assert!(!verdict.left_covers_right());
+}

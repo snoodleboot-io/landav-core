@@ -68,6 +68,7 @@ pub mod growth;
 pub mod hardy_level;
 pub mod monomial;
 pub mod monomial_order;
+pub mod rate;
 pub mod unknown_reason;
 pub mod witness;
 
@@ -80,8 +81,9 @@ pub use crate::{
     expansion_budget::ExpansionBudget,
     growth::{Growth, growth},
     hardy_level::HardyLevel,
-    monomial::Monomial,
+    monomial::{Monomial, RateOrder},
     monomial_order::MonomialOrder,
+    rate::Rate,
     unknown_reason::UnknownReason,
     witness::Witness,
 };

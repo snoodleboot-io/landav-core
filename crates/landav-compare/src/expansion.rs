@@ -305,6 +305,45 @@ fn or_one(monomials: Expanded) -> Expanded {
     monomials
 }
 
+/// `bound`, which must be a logarithm, rewritten by `log(b^x) = x` where that
+/// identity reaches - returning the bound the logarithm *is*.
+///
+/// Applied at any depth of a nest of logarithms and not only one level in,
+/// because the depth of a surviving nest is read as a growth rate by
+/// [`crate::Rate`] and a nest that has not been cancelled all the way down
+/// reports a rate it does not have. `log(log(log(2^n)))` is `log(log n)`:
+/// counted syntactically it is three logarithms deep, and it grows like two.
+/// A monomial carrying it was reported as incomparable to `log(log n)` when it
+/// is exactly `k` times it. `LAN-140`.
+///
+/// `None` when the identity reaches nothing, which is the ordinary case:
+/// `log(log n)` really is two deep.
+fn cancel_log_of_power(bound: &Bound) -> Option<Bound> {
+    let BoundKind::Trans {
+        kind: TransKind::Log,
+        base,
+        arg,
+    } = bound.kind()
+    else {
+        return None;
+    };
+
+    // `log(b^x) = x * log b`, and `log b` is a constant this comparator
+    // discards.
+    if let BoundKind::Trans {
+        kind: TransKind::Pow,
+        arg: exponent,
+        ..
+    } = arg.kind()
+    {
+        return Some(exponent.clone());
+    }
+
+    // Nothing cancels at this level. If something cancels further down, this
+    // logarithm is a logarithm of whatever that left behind.
+    Some(Bound::log(*base, cancel_log_of_power(arg)?))
+}
+
 /// Whether `bound` has a `log` anywhere inside it.
 ///
 /// Bounded by `landav_bound::MAX_DEPTH`, which every `Bound` carries a
@@ -420,7 +459,6 @@ fn push_logarithm(
         // so that a term the comparison does not need cannot sink it.
         BoundKind::Trans {
             kind: TransKind::Log,
-            arg: logged,
             ..
         } => {
             // `log(log(b^y))` is `log(y)`, because the inner logarithm is not
@@ -435,13 +473,8 @@ fn push_logarithm(
             // `Monomial::refusal`, so the guess is acted on. That made
             // `log(log(2^(2^(n^2))))`, which is exactly `n^2`, come back as
             // dominated by a declared `n`. `LAN-141`.
-            if let BoundKind::Trans {
-                kind: TransKind::Pow,
-                arg: exponent,
-                ..
-            } = logged.kind()
-            {
-                return push_logarithm(exponent, out, budget);
+            if let Some(reduced) = cancel_log_of_power(arg) {
+                return push_logarithm(&reduced, out, budget);
             }
 
             let mut monomial = Monomial::constant();

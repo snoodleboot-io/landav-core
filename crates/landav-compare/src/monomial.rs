@@ -2,11 +2,14 @@
 
 use std::collections::BTreeMap;
 
+use landav_bound::VarId;
+
 use crate::atom::Atom;
 use crate::canonical_key::CanonicalKey;
 use crate::expansion_budget::ExpansionBudget;
 use crate::hardy_level::HardyLevel;
 use crate::monomial_order::MonomialOrder;
+use crate::rate::Rate;
 use crate::unknown_reason::UnknownReason;
 
 /// A product of [`Atom`]s with multiplicities, and no coefficient.
@@ -112,6 +115,48 @@ impl Monomial {
     /// assembled by hand rather than expanded.
     #[must_use]
     pub fn compare(&self, other: &Self, budget: ExpansionBudget) -> MonomialOrder {
+        let verdict = self.compare_by_level(other, budget);
+
+        // The rates are read off the atoms, so they mean nothing on a
+        // monomial carrying an atom whose growth this crate cannot read. A
+        // nested logarithm is counted by its *syntactic* depth, and expansion
+        // cancels `log(b^x)` only where that identity reaches - so
+        // `log(log(2^n * k))` is recorded two deep when it grows like one. The
+        // rates then reported a variable each side beat the other in, which is
+        // this function's strongest claim, built on a number that was a
+        // fiction: `k * log(log(log(2^n)))` is exactly `k` times `log(log n)`
+        // and was reported incomparable to it. `LAN-140`.
+        //
+        // `Monomial::refusal` already names exactly this fragment, and it is
+        // the gate.
+        if self.refusal().or_else(|| other.refusal()).is_some() {
+            return verdict;
+        }
+
+        // Reconciled against the per-variable rates, because every arm of
+        // `compare_by_level` decides on one Hardy level and never looks below
+        // it. See `Self::rate_order`. `LAN-140`.
+        match self.rate_order(other) {
+            // Each side beats the other in a variable of its own, which is a
+            // proof that neither covers the other whatever the levels said.
+            RateOrder::Mixed => MonomialOrder::Incomparable,
+            // The rates agree with a decided verdict, or have nothing to say,
+            // so the level comparison stands. `Same` is the ordinary case -
+            // two polynomials in the same variables - and it is what leaves
+            // `4^n` against `2^n` to the arithmetic that knows the bases.
+            RateOrder::Same | RateOrder::Unknown => verdict,
+            // The rates order the pair. They may only confirm a decided
+            // verdict, never replace one: a refusal stays a refusal, and a
+            // verdict the rates contradict outright is a disagreement between
+            // two sound-looking rules, which is not a thing to publish.
+            RateOrder::Greater => confirm(verdict, MonomialOrder::Dominates),
+            RateOrder::Less => confirm(verdict, MonomialOrder::DominatedBy),
+        }
+    }
+
+    /// The level-by-level comparison, which [`Monomial::compare`] vets before
+    /// publishing.
+    fn compare_by_level(&self, other: &Self, budget: ExpansionBudget) -> MonomialOrder {
         match self.level().cmp(&other.level()) {
             std::cmp::Ordering::Greater => return MonomialOrder::Dominates,
             std::cmp::Ordering::Less => return MonomialOrder::DominatedBy,
@@ -173,16 +218,25 @@ impl Monomial {
     ///
     /// # What counts as a proof
     ///
-    /// A strictly larger polynomial degree in one variable. Let that variable
-    /// grow with every other held fixed: this monomial then grows like a
-    /// strictly higher power of it than any monomial of `those` does, and no
-    /// logarithmic factor closes a gap between powers. That settles it
-    /// whatever the rest of the exponents are.
+    /// A variable in which this monomial's [`Rate`] is strictly greater than
+    /// **every** member's. Let that variable grow with the rest held fixed:
+    /// this monomial then outgrows each of them, so it outgrows their maximum,
+    /// which is the side's growth.
     ///
-    /// The test is restricted to [`Atom::Var`] on purpose. A larger
-    /// *logarithmic* degree proves nothing on its own, because a polynomial
-    /// factor elsewhere can outweigh it: `n * log^3 n` has the larger
-    /// logarithmic degree against `n^2` and is dominated by it.
+    /// Comparing rates and not raw exponents is what makes the witness
+    /// general enough. The first version of this test looked only at
+    /// [`Atom::Var`] degrees, because a larger *logarithmic* degree proves
+    /// nothing by itself - `n * log^3 n` has the larger logarithmic degree
+    /// against `n^2` and is dominated by it. A rate already encodes that: in
+    /// `n` those two are `(poly 1, log 3)` against `(poly 2)`, and the
+    /// polynomial component decides before the logarithmic one is read, so
+    /// the rate is *not* greater and no witness is offered.
+    ///
+    /// What the restriction did cost was the cases where a logarithm is the
+    /// whole of the growth. `log m` against `max(1, n)` escapes - `m` is free
+    /// and nothing on the other side mentions it - and had no witness at all,
+    /// because `log m` has no variable degree. That is not a corner case: it
+    /// is what a declared `log(n*m)` expands into.
     ///
     /// Returning `false` is a refusal and never a claim of coverage. The
     /// complete test is polytope containment - whether this monomial's
@@ -196,14 +250,26 @@ impl Monomial {
             return true;
         }
 
-        self.factors
-            .iter()
-            .filter(|(atom, _)| matches!(atom, Atom::Var(_)))
-            .any(|(atom, mine)| {
-                those.iter().all(|that| {
-                    that.factors.get(atom).copied().unwrap_or(0) < *mine
-                })
+        // A rate is only a proof where every atom's growth can be read; see
+        // the gate in [`Monomial::compare`]. Without this, `log n` was proved
+        // to escape a side holding `log(log(2^n * k))`, which is itself
+        // `Theta(log n)`. `LAN-140`.
+        if self.refusal().is_some() || those.iter().any(|that| that.refusal().is_some()) {
+            return false;
+        }
+
+        let mine = self.rates();
+        let theirs: Vec<BTreeMap<VarId, Rate>> = those.iter().map(Self::rates).collect();
+
+        mine.iter().any(|(var, rate)| {
+            theirs.iter().all(|that| {
+                let there = that.get(var).cloned().unwrap_or_default();
+                // `Some(Greater)` and not `!= Some(Less)`: `Rate` answers
+                // `None` where it declines to say, and a declined comparison
+                // is not a proof.
+                rate.partial_cmp_in(&there) == Some(std::cmp::Ordering::Greater)
             })
+        })
     }
 
     /// The atoms of one stratum, with their exponents.
@@ -213,6 +279,81 @@ impl Monomial {
             .filter(|(atom, _)| atom.level() == level)
             .map(|(atom, times)| (atom, *times))
             .collect()
+    }
+
+    /// How fast this monomial grows in each variable it mentions.
+    ///
+    /// See [`Rate`] for what the components mean. The map omits a variable
+    /// the monomial does not mention, and an absent variable's rate is
+    /// [`Rate::default`] - the constant rate - which is what makes a
+    /// componentwise comparison over the union of two maps well defined.
+    #[must_use]
+    pub fn rates(&self) -> BTreeMap<VarId, Rate> {
+        let mut rates: BTreeMap<VarId, Rate> = BTreeMap::new();
+        for (atom, times) in &self.factors {
+            for var in atom.vars() {
+                let rate = rates.entry(var).or_default();
+                match atom {
+                    Atom::Var(_) => rate.with_polynomial(*times),
+                    Atom::Log { .. } => rate.with_logarithmic(atom.log_depth(), *times),
+                    Atom::Exp { .. } => rate.with_exponential(),
+                }
+            }
+        }
+        rates
+    }
+
+    /// How `self` stands to `other` variable by variable.
+    ///
+    /// # What this is for
+    ///
+    /// [`Monomial::compare`] decides on per-level degree maps and returns on
+    /// the first level that differs, which never looks below the level that
+    /// decided - so a variable appearing only at a lower level on the losing
+    /// side was never consulted. `n^5` against `log m` returns at the
+    /// polynomial level having never seen the `log m`, and `log m` cannot be
+    /// covered because `m` grows while `n` stays put. `2^n * log m` covered
+    /// `m^100` the same way. `LAN-140`.
+    ///
+    /// This compares the two the way the levels cannot: with every other
+    /// variable held fixed, one variable at a time.
+    ///
+    /// # Why `Mixed` is a proof and not a refusal
+    ///
+    /// A variable in which `self` grows strictly faster is a path -
+    /// `v -> infinity` with the rest pinned - along which `other` cannot
+    /// cover `self`. A variable in which `other` grows strictly faster is the
+    /// same thing the other way round. Both at once is therefore a *proved*
+    /// negative: neither covers the other.
+    ///
+    /// `Unknown` is where [`Rate`] declines, which is exactly where two
+    /// exponentials in one variable differ only in what sits beside them -
+    /// there the bases decide and a rate does not carry them. Those fall
+    /// through to the exponential arithmetic below, which does.
+    #[must_use]
+    pub fn rate_order(&self, other: &Self) -> RateOrder {
+        let mine = self.rates();
+        let theirs = other.rates();
+
+        let mut greater = false;
+        let mut less = false;
+        for var in mine.keys().chain(theirs.keys()) {
+            let here = mine.get(var).cloned().unwrap_or_default();
+            let there = theirs.get(var).cloned().unwrap_or_default();
+            match here.partial_cmp_in(&there) {
+                None => return RateOrder::Unknown,
+                Some(std::cmp::Ordering::Greater) => greater = true,
+                Some(std::cmp::Ordering::Less) => less = true,
+                Some(std::cmp::Ordering::Equal) => {}
+            }
+        }
+
+        match (greater, less) {
+            (true, true) => RateOrder::Mixed,
+            (true, false) => RateOrder::Greater,
+            (false, true) => RateOrder::Less,
+            (false, false) => RateOrder::Same,
+        }
     }
 
     /// Why this monomial cannot take part in a componentwise comparison, if it
@@ -239,6 +380,47 @@ impl Monomial {
             _ => None,
         })
     }
+}
+
+/// `verdict` if the rates agree with it, a refusal if they contradict it.
+///
+/// An *ordering* found by the rates may only confirm a decided verdict, never
+/// replace one, so a refusal stays a refusal here. `Mixed` is deliberately not
+/// routed through this function: a variable in which each side beats the other
+/// is a proof in its own right and publishes `Incomparable` even where the
+/// levels refused, which is how `2^v * w` against `4^v * k` is answered at
+/// all. What keeps that honest is not this function but the readability gate
+/// in [`Monomial::compare`] - the rates are consulted only where every atom's
+/// growth can be read.
+fn confirm(verdict: MonomialOrder, rates_say: MonomialOrder) -> MonomialOrder {
+    match verdict {
+        ref decided if *decided == rates_say => verdict,
+        // The rates found a strict ordering where the levels found none, or
+        // found the opposite one. Either way two rules disagree.
+        MonomialOrder::Equal
+        | MonomialOrder::Dominates
+        | MonomialOrder::DominatedBy
+        | MonomialOrder::Incomparable => {
+            MonomialOrder::Undecided(UnknownReason::GrowthOverlooked)
+        }
+        MonomialOrder::Undecided(why) => MonomialOrder::Undecided(why),
+    }
+}
+
+/// How two monomials stand variable by variable. See
+/// [`Monomial::rate_order`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RateOrder {
+    /// Every variable agrees.
+    Same,
+    /// `self` grows at least as fast everywhere, and faster somewhere.
+    Greater,
+    /// `other` grows at least as fast everywhere, and faster somewhere.
+    Less,
+    /// Each grows faster than the other in some variable.
+    Mixed,
+    /// A variable in which [`Rate`] declines to say.
+    Unknown,
 }
 
 /// Compares the exponential factors of two monomials.

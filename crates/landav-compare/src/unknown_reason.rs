@@ -117,6 +117,20 @@ pub enum UnknownReason {
     /// both saturate would compare `Equal`. Refused rather than clamped.
     #[error("a monomial degree is too large to represent exactly")]
     MonomialDegreeOverflow,
+    /// A verdict that a variable's growth contradicts.
+    ///
+    /// The comparison decides on one Hardy level at a time and returns on the
+    /// first that differs, so a variable appearing only at a lower level on
+    /// the losing side is never consulted - `n^5` against `log m` returns at
+    /// the polynomial level, never seeing a `log m` that `n^5` cannot cover
+    /// because `m` grows while `n` stays put. The losing side is now asked
+    /// whether it outgrows the winner anywhere, and this is the answer when it
+    /// does. `LAN-140`.
+    #[error(
+        "the level comparison and the per-variable growth rates disagree, so \
+         neither verdict is published"
+    )]
+    GrowthOverlooked,
     /// Bases too large to multiply out exactly.
     ///
     /// Comparing `prod b^k` against `prod b'^k'` is an integer comparison, and
