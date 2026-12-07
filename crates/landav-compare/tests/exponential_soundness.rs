@@ -250,17 +250,12 @@ fn a_monomial_degree_too_large_to_hold_refuses_rather_than_clamping() {
 
 /// The overflow itself, which needs thirteen levels of nesting to reach.
 ///
-/// Ignored because expansion is exponential in nesting depth - it expands a
-/// `pow` of a `log` once for the caller's constant-class fold and again for
-/// the rewrite, with no memoisation - so this takes minutes unoptimised and
-/// seconds with `--release`. `LAN-139` is the cost; this test is the proof
-/// that the guard fires, and is run by hand:
-///
-/// ```text
-/// cargo test -p landav-compare --release -- --ignored
-/// ```
+/// This was `#[ignore]`d when the guard landed, because expansion cost
+/// doubled per level of nesting and thirteen levels took minutes. `LAN-139`
+/// removed the doubling - the constant-class fold no longer expands its
+/// argument - and forty levels now take about a millisecond, so it runs in the
+/// ordinary suite.
 #[test]
-#[ignore = "needs --release: expansion is exponential in nesting depth, LAN-139"]
 fn the_degree_ceiling_fires_rather_than_reporting_two_classes_equal() {
     let big = Base::new(2_147_483_648).unwrap();
     let tower = |levels: usize| {
@@ -280,4 +275,100 @@ fn the_degree_ceiling_fires_rather_than_reporting_two_classes_equal() {
         "{verdict:?}"
     );
     assert!(!verdict.left_covers_right());
+}
+
+#[test]
+fn a_logarithm_of_a_power_is_not_a_nested_logarithm() {
+    // `log(log(b^y))` is `log(y)`: the inner logarithm is not one, because
+    // `log(b^y) = y * log b` and `log b` is a constant.
+    //
+    // Leaving it as a nested `Atom::Log` was unsound rather than merely
+    // imprecise. That atom's stratum is a guess - `Polylog`, whatever is
+    // inside it - and `Monomial::compare` acts on the stratum *before* it
+    // consults the lazy refusal, so the guess decides the comparison. The
+    // bound below is exactly `n^2`, and a declared `n` was reported as
+    // covering it. `LAN-141`.
+    let n = Bound::var("n");
+    let squared = Bound::prod([n.clone(), n.clone()]);
+    let looks_nested = Bound::log(
+        b(2),
+        Bound::log(b(2), Bound::pow(b(2), Bound::pow(b(2), squared.clone()))),
+    );
+
+    assert_eq!(compare(&looks_nested, &squared), Comparison::Equal);
+    assert_eq!(compare(&n, &looks_nested), Comparison::DominatedBy);
+    assert!(!compare(&n, &looks_nested).left_covers_right());
+
+    // A logarithm that really is nested still refuses on the comparison that
+    // turns on it, which is what the lazy refusal is for.
+    let truly_nested = Bound::log(b(2), Bound::log(b(2), n.clone()));
+    assert_eq!(compare(&n, &truly_nested), Comparison::Dominates);
+    assert!(
+        !compare(&truly_nested, &Bound::log(b(2), n.clone())).is_decided(),
+        "log(log n) against log n turns on the nested term, so it refuses"
+    );
+}
+
+#[test]
+fn a_logarithm_of_something_that_costs_nothing_costs_nothing() {
+    // `log` here is `ceil(log_b(max(1, x)))`, so `log(0)` is 0 - the zero
+    // class - while `log(c)` is a magnitude. Reading both as the constant
+    // class made `log(0*n) * m` expand as `Theta(m)` when it is identically
+    // zero, so a declared bound that costs nothing covered a derived `m`.
+    // `LAN-142`.
+    let n = Bound::var("n");
+    let m = Bound::var("m");
+    let nothing = Bound::log(b(2), Bound::prod([Bound::constant(0), n.clone()]));
+
+    assert!(!compare(&Bound::prod([nothing.clone(), m.clone()]), &m).left_covers_right());
+    assert_eq!(
+        compare(&Bound::prod([nothing.clone(), m.clone()]), &m),
+        Comparison::DominatedBy
+    );
+    // And nested, which is how it was first found.
+    assert!(
+        !compare(
+            &Bound::log(b(2), Bound::prod([nothing.clone(), m.clone()])),
+            &Bound::log(b(2), m.clone()),
+        )
+        .left_covers_right()
+    );
+
+    // A *power* of nothing is one, not nothing, and must not have moved.
+    assert_eq!(
+        compare(&Bound::pow(b(2), nothing.clone()), &Bound::constant(1)),
+        Comparison::Equal
+    );
+    assert_eq!(
+        compare(
+            &Bound::pow(b(2), Bound::sum([nothing, m.clone()])),
+            &Bound::pow(b(2), m)
+        ),
+        Comparison::Equal
+    );
+}
+
+#[test]
+fn a_deeply_nested_power_of_a_logarithm_expands_cheaply() {
+    // `LAN-139`. The constant-class fold used to expand its argument, so a
+    // `pow` of a `log` was expanded once for the fold and again for the
+    // rewrite and the cost doubled per level. `MAX_DEPTH` is 512, so a
+    // declaration forty levels deep is well formed and hung the CLI.
+    let big = Base::new(2_147_483_648).unwrap();
+    let mut bound = Bound::var("n");
+    for _ in 0..40 {
+        bound = Bound::pow(big, Bound::log(b(2), bound));
+    }
+
+    let started = std::time::Instant::now();
+    let verdict = compare(&bound, &Bound::var("n"));
+    let elapsed = started.elapsed();
+
+    // The degree is past `u64` long before forty levels, so the answer is the
+    // ceiling refusal; the point of the test is that it arrives at all.
+    assert!(!verdict.is_decided(), "{verdict:?}");
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "expansion must not be exponential in depth, took {elapsed:?}"
+    );
 }

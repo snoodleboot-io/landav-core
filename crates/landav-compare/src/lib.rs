@@ -64,6 +64,7 @@ pub mod comparison;
 pub mod domination;
 pub mod expansion;
 pub mod expansion_budget;
+pub mod growth;
 pub mod hardy_level;
 pub mod monomial;
 pub mod monomial_order;
@@ -77,6 +78,7 @@ pub use crate::{
     domination::{compare, compare_with},
     expansion::{Expanded, expand},
     expansion_budget::ExpansionBudget,
+    growth::{Growth, growth},
     hardy_level::HardyLevel,
     monomial::Monomial,
     monomial_order::MonomialOrder,
