@@ -353,14 +353,36 @@ fn deeply_nested_exponentials_refuse_rather_than_running_away() {
         built
     };
 
+    // Over *one* variable the per-variable rates tie, so this is the shape
+    // that still reaches the exponent recursion: both sides are exponential
+    // in `n` and differ only in how deep the tower goes, which is the bases'
+    // business and not a rate's. `LAN-140`.
     let started = std::time::Instant::now();
-    let verdict = compare(&tower(n()), &tower(m()));
+    let same_variable = compare(&tower(n()), &tower(Bound::pow(base(2), n())));
     let took = started.elapsed();
 
-    assert!(!verdict.is_decided(), "{verdict:?}");
+    assert!(!same_variable.is_decided(), "{same_variable:?}");
     assert!(
         took < std::time::Duration::from_secs(2),
         "a refusal must be cheap, took {took:?}"
+    );
+
+    // Over two variables it is now *decided*, and correctly: each side is
+    // unbounded in a variable the other never mentions, so neither covers the
+    // other. The rates settle that without descending at all, which is why
+    // this is the cheaper of the two.
+    let started = std::time::Instant::now();
+    let two_variables = compare(&tower(n()), &tower(m()));
+    let took = started.elapsed();
+
+    assert!(
+        matches!(two_variables, Comparison::Incomparable(_)),
+        "{two_variables:?}"
+    );
+    assert!(!two_variables.left_covers_right());
+    assert!(
+        took < std::time::Duration::from_secs(2),
+        "a decision must be cheap too, took {took:?}"
     );
 }
 
