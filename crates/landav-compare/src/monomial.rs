@@ -109,29 +109,19 @@ impl Monomial {
     /// componentwise test would call them incomparable - a false claim rather
     /// than a missing one.
     ///
-    /// Rather than refuse those, [`crate::expansion`] rewrites them, so every
-    /// logarithm reaching this function has a bare variable inside it. The
-    /// check in [`Self::refusal`] is what holds that invariant for a monomial
-    /// assembled by hand rather than expanded.
+    /// Rather than refuse those, [`crate::expansion`] rewrites them, and
+    /// [`Atom::Log`] can only spell a logarithm of a single variable, so a
+    /// monomial carrying one of a compound argument cannot be built - by this
+    /// crate or by hand.
+    ///
+    /// A *nested* logarithm is the case that survives: `log(log n)` names one
+    /// variable and is still not independent of `log n`, being strictly below
+    /// it rather than beside it. [`Self::refusal`] is where that is answered,
+    /// and it is answered late, so that a term the comparison does not need
+    /// cannot sink the whole answer.
     #[must_use]
     pub fn compare(&self, other: &Self, budget: ExpansionBudget) -> MonomialOrder {
         let verdict = self.compare_by_level(other, budget);
-
-        // The rates are read off the atoms, so they mean nothing on a
-        // monomial carrying an atom whose growth this crate cannot read. A
-        // nested logarithm is counted by its *syntactic* depth, and expansion
-        // cancels `log(b^x)` only where that identity reaches - so
-        // `log(log(2^n * k))` is recorded two deep when it grows like one. The
-        // rates then reported a variable each side beat the other in, which is
-        // this function's strongest claim, built on a number that was a
-        // fiction: `k * log(log(log(2^n)))` is exactly `k` times `log(log n)`
-        // and was reported incomparable to it. `LAN-140`.
-        //
-        // `Monomial::refusal` already names exactly this fragment, and it is
-        // the gate.
-        if self.refusal().or_else(|| other.refusal()).is_some() {
-            return verdict;
-        }
 
         // Reconciled against the per-variable rates, because every arm of
         // `compare_by_level` decides on one Hardy level and never looks below
@@ -250,14 +240,6 @@ impl Monomial {
             return true;
         }
 
-        // A rate is only a proof where every atom's growth can be read; see
-        // the gate in [`Monomial::compare`]. Without this, `log n` was proved
-        // to escape a side holding `log(log(2^n * k))`, which is itself
-        // `Theta(log n)`. `LAN-140`.
-        if self.refusal().is_some() || those.iter().any(|that| that.refusal().is_some()) {
-            return false;
-        }
-
         let mine = self.rates();
         let theirs: Vec<BTreeMap<VarId, Rate>> = those.iter().map(Self::rates).collect();
 
@@ -358,27 +340,17 @@ impl Monomial {
 
     /// Why this monomial cannot take part in a componentwise comparison, if it
     /// cannot. See [`Monomial::compare`] for the reasoning.
+    ///
+    /// Only a *nested* logarithm, and only because the comparison it blocks
+    /// treats atoms as independent: `log(log n)` is strictly below `log n`
+    /// rather than beside it. Nothing here concerns whether an atom's growth
+    /// can be read - [`Atom::Log`] names a depth and a variable, so it always
+    /// can, which is what let the readability gate this refusal used to serve
+    /// as go away. `LAN-143`.
     fn refusal(&self) -> Option<UnknownReason> {
-        use landav_bound::{BoundKind, TransKind};
-
-        self.factors.keys().find_map(|atom| match atom {
-            Atom::Log { arg } => match arg.bound().kind() {
-                // The invariant `crate::expansion` establishes.
-                BoundKind::Var(_) => None,
-                // The one shape expansion leaves compound, so that a term the
-                // comparison does not need cannot sink the whole answer.
-                BoundKind::Trans {
-                    kind: TransKind::Log,
-                    ..
-                } => Some(UnknownReason::NestedLogarithm),
-                // Not reachable from `crate::compare`, which normalises every
-                // other argument shape away. Reachable here because `Monomial`
-                // is public and `multiply` takes any atom, and a wrong answer
-                // from a hand-built monomial would be worse than a refusal.
-                _ => Some(UnknownReason::LogArgumentUndecided),
-            },
-            _ => None,
-        })
+        self.factors
+            .keys()
+            .find_map(|atom| (atom.log_depth() > 1).then_some(UnknownReason::NestedLogarithm))
     }
 }
 
@@ -389,9 +361,16 @@ impl Monomial {
 /// routed through this function: a variable in which each side beats the other
 /// is a proof in its own right and publishes `Incomparable` even where the
 /// levels refused, which is how `2^v * w` against `4^v * k` is answered at
-/// all. What keeps that honest is not this function but the readability gate
-/// in [`Monomial::compare`] - the rates are consulted only where every atom's
-/// growth can be read.
+/// all.
+///
+/// What keeps that honest is not this function but [`Atom`]: a rate is read
+/// off the atoms, and no atom misstates its own growth. A variable and a
+/// logarithm name theirs outright - a degree and a depth. An exponential does
+/// not, and does not pretend to: [`Rate`] carries a flag rather than a base
+/// and answers `None` where two of them meet, which is a refusal and not a
+/// claim. A readability gate used to stand here because a nested logarithm's
+/// depth was counted off its argument's syntax and could be wrong, which *was*
+/// a misstatement; the depth is now the atom itself. `LAN-143`.
 fn confirm(verdict: MonomialOrder, rates_say: MonomialOrder) -> MonomialOrder {
     match verdict {
         ref decided if *decided == rates_say => verdict,
