@@ -1,0 +1,69 @@
+name: Install KoAT2
+description: >
+  Resolve a KoAT2 release and put its static binary on PATH, for the
+  differential tests in crates/landav-engine/tests/differential.rs.
+
+  Shared by the pinned CI job and the weekly drift check so that the two
+  install the same way. A drift check whose install path differs from CI's
+  cannot tell you anything about CI.
+
+inputs:
+  version:
+    description: >
+      A release tag such as `v2.7.1`, or the literal `latest` to resolve
+      whatever the project most recently published.
+    required: true
+
+outputs:
+  version:
+    description: >
+      The tag actually installed. Differs from the input only when `latest`
+      was asked for, which is the whole point of asking.
+    value: ${{ steps.resolve.outputs.version }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve the release tag
+      id: resolve
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REQUESTED: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        if [ "$REQUESTED" = latest ]; then
+          resolved=$(gh api repos/aprove-developers/KoAT2-Releases/releases/latest --jq .tag_name)
+        else
+          resolved="$REQUESTED"
+        fi
+        if [ -z "$resolved" ]; then
+          echo "::error::could not resolve a KoAT2 release for '$REQUESTED'"
+          exit 1
+        fi
+        echo "Installing KoAT2 $resolved"
+        echo "version=$resolved" >> "$GITHUB_OUTPUT"
+
+    # The release publishes a zstd-compressed static binary, not a bare one.
+    # `koat2_static.zst` rather than `koat2`: the latter 404s, which is how
+    # the differential job failed the first time it ran.
+    - name: Download and unpack
+      shell: bash
+      env:
+        VERSION: ${{ steps.resolve.outputs.version }}
+      run: |
+        set -euo pipefail
+        sudo apt-get update -qq && sudo apt-get install -y -qq zstd
+        mkdir -p "$HOME/.local/bin"
+        curl -fsSL -o /tmp/koat2.zst \
+          "https://github.com/aprove-developers/KoAT2-Releases/releases/download/${VERSION}/koat2_static.zst"
+        zstd -d -f /tmp/koat2.zst -o "$HOME/.local/bin/koat2"
+        chmod +x "$HOME/.local/bin/koat2"
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+    # Fail here rather than let a broken install turn into a skipped
+    # comparison further down. The tests' own skip path is loud, but a job
+    # whose whole purpose is the cross-check should not reach it at all.
+    - name: Confirm the solver is usable
+      shell: bash
+      run: koat2 --help > /dev/null
