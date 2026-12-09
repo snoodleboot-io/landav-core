@@ -77,7 +77,11 @@ pub fn growth(bound: &Bound) -> Growth {
                     Growth::Grows => grows = true,
                 }
             }
-            if grows { Growth::Grows } else { Growth::Bounded }
+            if grows {
+                Growth::Grows
+            } else {
+                Growth::Bounded
+            }
         }
         BoundKind::Trans { kind, arg, .. } => match (kind, growth(arg)) {
             // `b^0` is 1 and `b^c` is a magnitude: never zero, never growing.

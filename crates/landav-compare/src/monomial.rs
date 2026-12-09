@@ -168,9 +168,7 @@ impl Monomial {
             if self.degrees(HardyLevel::Polynomial) != other.degrees(HardyLevel::Polynomial)
                 || self.degrees(HardyLevel::Polylog) != other.degrees(HardyLevel::Polylog)
             {
-                return MonomialOrder::Undecided(
-                    UnknownReason::ExponentialCofactorDiffers,
-                );
+                return MonomialOrder::Undecided(UnknownReason::ExponentialCofactorDiffers);
             }
             return compare_exponentials(&mine, &theirs, budget);
         }
@@ -379,9 +377,7 @@ fn confirm(verdict: MonomialOrder, rates_say: MonomialOrder) -> MonomialOrder {
         MonomialOrder::Equal
         | MonomialOrder::Dominates
         | MonomialOrder::DominatedBy
-        | MonomialOrder::Incomparable => {
-            MonomialOrder::Undecided(UnknownReason::GrowthOverlooked)
-        }
+        | MonomialOrder::Incomparable => MonomialOrder::Undecided(UnknownReason::GrowthOverlooked),
         MonomialOrder::Undecided(why) => MonomialOrder::Undecided(why),
     }
 }
@@ -574,14 +570,11 @@ fn compare_exponents(
 /// `m` included, where `n^2` has exponent zero - rejects that pair, and keeps
 /// `n^2` against `n`, where the ratio is `n` and nothing can hold it down.
 fn outgrows(left: &Monomial, right: &Monomial) -> bool {
-    left.factors
-        .keys()
-        .chain(right.factors.keys())
-        .all(|atom| {
-            let here = left.factors.get(atom).copied().unwrap_or(0);
-            let there = right.factors.get(atom).copied().unwrap_or(0);
-            here > there
-        })
+    left.factors.keys().chain(right.factors.keys()).all(|atom| {
+        let here = left.factors.get(atom).copied().unwrap_or(0);
+        let there = right.factors.get(atom).copied().unwrap_or(0);
+        here > there
+    })
 }
 
 /// The result of comparing two exponent vectors componentwise.

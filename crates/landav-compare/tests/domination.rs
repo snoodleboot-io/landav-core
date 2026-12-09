@@ -329,7 +329,11 @@ fn a_zero_factor_inside_a_logarithm_contributes_nothing() {
     let folded = Bound::log(base(2), Bound::sum([zero_times_n, m()]));
     let plain = Bound::log(base(2), m());
 
-    assert_eq!(compare(&folded, &plain), Comparison::Equal, "spurious factor");
+    assert_eq!(
+        compare(&folded, &plain),
+        Comparison::Equal,
+        "spurious factor"
+    );
 
     // The reversed verdict this used to produce, via the exponent path:
     // `2^(log m)` is `Theta(m)` and `3^(log m)` is larger, so the left is
@@ -473,7 +477,10 @@ fn a_logarithm_of_a_sum_is_the_logarithm_of_the_larger_operand() {
     let of_product = Bound::log(base(2), Bound::prod([n(), m()]));
 
     assert_eq!(compare(&of_sum, &of_product), Comparison::Equal);
-    assert_eq!(compare(&of_sum, &Bound::log(base(2), n())), Comparison::Dominates);
+    assert_eq!(
+        compare(&of_sum, &Bound::log(base(2), n())),
+        Comparison::Dominates
+    );
 }
 
 #[test]
@@ -495,7 +502,10 @@ fn a_constant_factor_inside_a_logarithm_changes_nothing() {
     // other monomial dominates, so it drops out rather than being compared.
     let scaled = Bound::log(base(2), Bound::prod([Bound::constant(3), n()]));
 
-    assert_eq!(compare(&scaled, &Bound::log(base(2), n())), Comparison::Equal);
+    assert_eq!(
+        compare(&scaled, &Bound::log(base(2), n())),
+        Comparison::Equal
+    );
 }
 
 #[test]
@@ -512,10 +522,7 @@ fn a_logarithm_of_a_logarithm_refuses_rather_than_claiming_incomparability() {
     let verdict = compare(&nested, &simple);
 
     // Assert
-    assert_eq!(
-        verdict,
-        Comparison::Unknown(UnknownReason::NestedLogarithm)
-    );
+    assert_eq!(verdict, Comparison::Unknown(UnknownReason::NestedLogarithm));
     assert!(!verdict.is_decided());
 }
 
