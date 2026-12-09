@@ -1,0 +1,125 @@
+# Is the pinned KoAT2 still the newest one?
+#
+# `ci.yml` pins the solver, because the differential tests assert how far
+# apart the two engines are and an unpinned oracle turns an upstream release
+# into a red check on unrelated work. The pin buys reproducibility and costs
+# the news: with v2.7.1 nailed down, nothing tells us v2.7.2 exists.
+#
+# This job is that news, moved somewhere it can be read. It fires weekly, does
+# nothing at all while the pin is current, and fails when the project has
+# published something newer - reporting whether our expectations survive the
+# new release, which is the part that decides whether bumping the pin is a
+# one-line change or a day's work.
+#
+# Failing on a new release is deliberate. A green run nobody reads is not a
+# signal, and KoAT2 releases a few times a year: v2.1.0 in December 2025,
+# v2.7.0 in January 2026, v2.7.1 in November 2026. The alarm is cheap because
+# it is rare.
+name: KoAT2 drift
+
+on:
+  schedule:
+    # Mondays, 06:17 UTC. Off the hour on purpose: the scheduler is busiest
+    # there and delays runs that ask for it.
+    - cron: "17 6 * * 1"
+  # So the check can be run on demand rather than only waited for. Note that
+  # GitHub only offers this, and only runs the cron, for the copy of this file
+  # on the default branch.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  drift:
+    name: pinned KoAT2 vs. latest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Parsed rather than grepped: the pin is a value in a workflow file, and
+      # a drift check that silently compares against an empty string because
+      # somebody reindented a block would report "pin is current" forever.
+      - name: Read the pin and the latest release
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pinned=$(python3 -c '
+          import sys, yaml
+          steps = yaml.safe_load(open(".github/workflows/ci.yml"))["jobs"]["differential"]["steps"]
+          for step in steps:
+              if str(step.get("uses", "")).endswith("install-koat2"):
+                  print(step["with"]["version"])
+                  sys.exit(0)
+          sys.exit("no install-koat2 step found in the differential job")
+          ')
+          latest=$(gh api repos/aprove-developers/KoAT2-Releases/releases/latest --jq .tag_name)
+          if [ -z "$pinned" ] || [ -z "$latest" ]; then
+            echo "::error::could not determine the pinned ($pinned) or latest ($latest) version"
+            exit 1
+          fi
+          echo "pinned=$pinned" >> "$GITHUB_OUTPUT"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          if [ "$pinned" = "$latest" ]; then
+            echo "drifted=false" >> "$GITHUB_OUTPUT"
+            echo "The pin is current: KoAT2 $pinned is the latest release." \
+              >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "drifted=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Rust
+        if: steps.compare.outputs.drifted == 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install the latest KoAT2
+        if: steps.compare.outputs.drifted == 'true'
+        uses: ./.github/actions/install-koat2
+        with:
+          version: latest
+
+      # Allowed to fail: whether it does is the finding, not the outcome. The
+      # summary step below turns it into one.
+      - name: Cross-check the two engines against it
+        id: suite
+        if: steps.compare.outputs.drifted == 'true'
+        continue-on-error: true
+        env:
+          LANDAV_REQUIRE_SOLVERS: "1"
+        run: cargo test -p landav-engine --test differential
+
+      - name: Report
+        if: steps.compare.outputs.drifted == 'true'
+        env:
+          PINNED: ${{ steps.compare.outputs.pinned }}
+          LATEST: ${{ steps.compare.outputs.latest }}
+          SUITE: ${{ steps.suite.outcome }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## KoAT2 $LATEST is out; we pin $PINNED"
+            echo
+            if [ "$SUITE" = success ]; then
+              echo "The differential tests pass against $LATEST unchanged."
+              echo
+              echo "Bump \`version:\` in the \`Install KoAT2\` step of"
+              echo "\`.github/workflows/ci.yml\` to \`$LATEST\`. Nothing else to do."
+            else
+              echo "The differential tests **fail** against $LATEST. Read the job"
+              echo "log above for which one and by how much."
+              echo
+              echo "Decide which happened before changing anything: the solver got"
+              echo "tighter and an expectation is now stale, or our engine lost"
+              echo "ground and the oracle is telling us so. Then bump the pin in"
+              echo "\`.github/workflows/ci.yml\` on one commit together with the"
+              echo "expectations it changes, so the two are never separated."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::KoAT2 $LATEST is available (pinned: $PINNED); differential suite: $SUITE"
+          exit 1
