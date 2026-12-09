@@ -74,13 +74,23 @@ jobs:
       # The release publishes a zstd-compressed static binary, not a bare one.
       # `koat2_static.zst` rather than `koat2`: the latter 404s, which is how
       # this job failed the first time it ran.
+      #
+      # Pinned, not `latest`. The differential tests assert how far apart the
+      # two engines are, so the solver's version is an input to them: on
+      # `latest` this job went red on branches that had changed nothing when
+      # KoAT2 v2.7.1 became exact on a rectangular nested loop, and there was
+      # no way to tell that from a regression in our own engine. Bumping this
+      # tag is how an upstream improvement gets in - on its own commit, with
+      # the test expectations it changes.
       - name: Install KoAT2
+        env:
+          KOAT2_VERSION: v2.7.1
         run: |
           set -euo pipefail
           sudo apt-get update -qq && sudo apt-get install -y -qq zstd
           mkdir -p "$HOME/.local/bin"
           curl -fsSL -o /tmp/koat2.zst \
-            https://github.com/aprove-developers/KoAT2-Releases/releases/latest/download/koat2_static.zst
+            "https://github.com/aprove-developers/KoAT2-Releases/releases/download/${KOAT2_VERSION}/koat2_static.zst"
           zstd -d -f /tmp/koat2.zst -o "$HOME/.local/bin/koat2"
           chmod +x "$HOME/.local/bin/koat2"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"

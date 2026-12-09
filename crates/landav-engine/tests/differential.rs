@@ -5,7 +5,18 @@
 //! **Not equality.** KoAT2 returns a sound *upper* bound and is entitled to be
 //! loose; this engine returns an exact count where it has one. Demanding the
 //! two match would fail on exactly the programs where the native engine is
-//! doing its job - the nested loop below is one, where KoAT2 is loose by `2m`.
+//! doing its job - the triangular loop below is one, where the engine counts
+//! `n^2` and KoAT2 answers `2n^2 + 2n + 1`.
+//!
+//! # The solver's version is an input to these tests
+//!
+//! Every expectation below is a claim about a particular KoAT2, and KoAT2 gets
+//! better. `v2.7.1` became exact on the rectangular nested loop, which turned
+//! a passing strictness test red on branches that had changed nothing; the
+//! version CI installs is pinned in `.github/workflows/ci.yml` so that a
+//! change in this job's verdict always has a commit behind it. Bumping the pin
+//! is how upstream improvements are allowed in - deliberately, and on their
+//! own commit.
 //!
 //! The relation that must hold is `engine <= KoAT2`, pointwise. If the engine
 //! ever exceeds the solver, one of them is wrong and it is worth stopping for:
@@ -246,9 +257,10 @@ fn a_single_counted_loop_agrees_with_the_solver() {
     }
 }
 
-/// Nested loops. KoAT2 is loose here and that is expected - the engine is
-/// exact and the solver over-approximates by the structure a flat transition
-/// graph cannot recover. The relation is `<=`, not `==`.
+/// Rectangular nesting. The relation asserted is `<=`, deliberately, even
+/// though KoAT2 `v2.7.1` happens to be exact here: the solver is entitled to
+/// be loose, so a future release that gives up the `2m` term it currently
+/// recovers is not a defect and must not read as one.
 #[test]
 fn nested_loops_stay_within_the_solvers_bound() {
     assert_engine_within_solver(
@@ -257,40 +269,69 @@ fn nested_loops_stay_within_the_solvers_bound() {
     );
 }
 
-/// The looseness is real and worth pinning: if KoAT2 ever became exact on
-/// nested loops, the argument for a native engine would be weaker and we
-/// should find out from a test rather than from a blog post.
+/// There has to be at least one program where the native engine earns its
+/// keep, and this is the test that says so. If KoAT2 ever matches the engine
+/// everywhere, the argument for a native engine is weaker and we should find
+/// out from a test rather than from a blog post.
+///
+/// # Why triangular nesting rather than rectangular
+///
+/// This test used to run on `nested_loops`, where KoAT2 `v2.7.0` carried a
+/// spare `2m`. `v2.7.1` dropped it, the two became equal, and the assertion
+/// failed - correctly, and with nothing in this repository to blame. That is
+/// the retirement the old test asked for in its own failure message.
+///
+/// Triangular nesting is the better home for the claim. The engine sums the
+/// inner trip counts and gets `n^2`; KoAT2 reads a flat transition graph in
+/// which the inner loop's limit is some variable bounded by `n`, so it
+/// multiplies rather than sums and gets `2n^2 + 2n + 1`. The gap is in the
+/// leading coefficient, not in a trailing term, and it follows from what the
+/// solver can see rather than from how hard it tries. A release that closed it
+/// would be news worth a red check.
+///
+/// `triangular_nesting_stays_within_the_solvers_bound` runs the same program
+/// and the two overlap on purpose. That one asserts `<=` and is a soundness
+/// check that must hold for every program; this one asserts `<` and is a claim
+/// about this program only. Folding them together would make a release that
+/// tightened the solver look like an unsound engine.
 #[test]
-fn the_solver_is_strictly_looser_on_nested_loops() {
+fn the_solver_is_strictly_looser_on_triangular_nesting() {
     if !installed(Solver::Koat.program())
         && skip(
-            "the_solver_is_strictly_looser_on_nested_loops",
+            "the_solver_is_strictly_looser_on_triangular_nesting",
             "koat2 is not on PATH",
         )
     {
         return;
     }
 
-    let program = nested_loops();
+    let program = triangular();
     let TripCount::Exact(engine) = cost(&program) else {
-        panic!("nested counted loops must be exact");
+        panic!("triangular counted loops must be exact");
     };
     let its = lower(&program).expect("the fragment must lower");
     let solver = solver_bound(&its).unwrap_or_else(|why| panic!("{why}"));
 
-    let grid = Grid {
-        names: vec![Symbol::from("n"), Symbol::from("m")],
-        value: 8,
-    };
-    let ours = engine.eval(&grid);
-    let theirs = solver.eval(&grid);
-    assert_eq!(
-        ours.magnitude_cmp(theirs),
-        std::cmp::Ordering::Less,
-        "the native engine should be strictly tighter than the solver on nested \
-         loops; if this fails because they are now equal, that is good news and \
-         this test should be retired deliberately.\n  engine = {engine}\n  solver = {solver}"
-    );
+    // Three points rather than one. Strictness at a single valuation can be an
+    // accident of where it was sampled; it should hold wherever the grid is put
+    // down, and the large end is where a leading-coefficient gap is least
+    // likely to be mistaken for an additive one.
+    for value in [8_u64, 16, 64] {
+        let grid = Grid {
+            names: vec![Symbol::from("n")],
+            value,
+        };
+        let ours = engine.eval(&grid);
+        let theirs = solver.eval(&grid);
+        assert_eq!(
+            ours.magnitude_cmp(theirs),
+            std::cmp::Ordering::Less,
+            "the native engine should be strictly tighter than the solver on \
+             triangular nesting, at n = {value}; if this fails because they are now \
+             equal, that is good news and this test should be retired deliberately, \
+             the way the rectangular one was.\n  engine = {engine}\n  solver = {solver}"
+        );
+    }
 }
 
 /// Triangular nesting. The engine sums it to `n^2` exactly; the solver must
