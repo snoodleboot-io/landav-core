@@ -34,7 +34,7 @@
 )]
 
 use landav_bound::{Base, Bound, Nat, TotalValuation, VarId};
-use landav_compare::{compare, Comparison};
+use landav_compare::{Comparison, compare};
 
 fn b(k: u32) -> Base {
     Base::new(k).unwrap()
@@ -43,9 +43,12 @@ fn b(k: u32) -> Base {
 /// `x` at `n = nv`, `m = mv`, or `None` if it saturated to `omega`.
 fn at(x: &Bound, nv: u64, mv: u64) -> Option<f64> {
     let val = TotalValuation::with_default(
-        [(VarId::new("n"), Nat::Fin(nv)), (VarId::new("m"), Nat::Fin(mv))]
-            .into_iter()
-            .collect(),
+        [
+            (VarId::new("n"), Nat::Fin(nv)),
+            (VarId::new("m"), Nat::Fin(mv)),
+        ]
+        .into_iter()
+        .collect(),
         Nat::OMEGA,
     );
     match x.eval(&val) {
@@ -128,7 +131,10 @@ fn pool() -> Vec<(&'static str, Bound)> {
             Bound::prod([m.clone(), log(&log(&log(&exp(&n))))]),
         ),
         ("log n * loglog n", Bound::prod([log(&n), log(&log(&n))])),
-        ("max(log n, loglog m)", Bound::max_of([log(&n), log(&log(&m))])),
+        (
+            "max(log n, loglog m)",
+            Bound::max_of([log(&n), log(&log(&m))]),
+        ),
         ("log n + m", Bound::sum([log(&n), m.clone()])),
         ("2^n", exp(&n)),
         ("2^n * m", Bound::prod([exp(&n), m.clone()])),
@@ -219,7 +225,10 @@ fn an_exponential_does_not_cover_a_polynomial_times_a_nested_logarithm() {
     let right = Bound::prod([m.clone(), log(&log(&n))]);
 
     let verdict = compare(&left, &right);
-    assert!(matches!(verdict, Comparison::Incomparable(_)), "{verdict:?}");
+    assert!(
+        matches!(verdict, Comparison::Incomparable(_)),
+        "{verdict:?}"
+    );
     assert!(!verdict.left_covers_right());
 
     // The polynomial stratum is no safer: `n^2` against `m * log(log n)` is

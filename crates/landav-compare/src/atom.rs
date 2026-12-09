@@ -141,9 +141,6 @@ mod tests {
 
     #[test]
     fn a_logarithm_depends_on_the_variable_at_the_bottom_of_its_nest() {
-        assert_eq!(
-            Atom::log(3, VarId::new("n")).vars(),
-            vec![VarId::new("n")]
-        );
+        assert_eq!(Atom::log(3, VarId::new("n")).vars(), vec![VarId::new("n")]);
     }
 }

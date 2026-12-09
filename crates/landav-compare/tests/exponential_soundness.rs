@@ -15,11 +15,10 @@
 //! [`the_cases_the_review_confirmed_correct_still_decide`] is the other half
 //! of the fix: the repair must not be a blanket refusal.
 
-
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use landav_bound::{Base, Bound};
-use landav_compare::{compare, Comparison};
+use landav_compare::{Comparison, compare};
 
 fn b(k: u32) -> Base {
     Base::new(k).unwrap()
@@ -34,29 +33,72 @@ fn the_review_table() {
 
     let cases: Vec<(&str, Bound, Bound)> = vec![
         // --- must NOT decide (the review's nine) ---
-        ("2^(n+m) vs 3^n", Bound::pow(b(2), npm.clone()), Bound::pow(b(3), n.clone())),
-        ("2^(n+m) vs 1000^n", Bound::pow(b(2), npm.clone()), Bound::pow(b(1000), n.clone())),
-        ("2^(n+m) vs 4^n", Bound::pow(b(2), npm.clone()), Bound::pow(b(4), n.clone())),
-        ("2^(n+m) vs (2^n)^2", Bound::pow(b(2), npm.clone()), p(&Bound::pow(b(2), n.clone()), 2)),
-        ("2^(n+m) vs (3^n)^2", Bound::pow(b(2), npm.clone()), p(&Bound::pow(b(3), n.clone()), 2)),
-        ("(3^n)^2 vs 2^(n+m)", p(&Bound::pow(b(3), n.clone()), 2), Bound::pow(b(2), npm.clone())),
-        ("2^(n+m^2) vs 3^n", Bound::pow(b(2), Bound::sum([n.clone(), p(&m, 2)])), Bound::pow(b(3), n.clone())),
-        ("2^(n+m) vs max(3^n,3^m)", Bound::pow(b(2), npm.clone()),
-            Bound::max_of([Bound::pow(b(3), n.clone()), Bound::pow(b(3), m.clone())])),
-        ("n*2^(n+m) vs n*3^n", Bound::prod([n.clone(), Bound::pow(b(2), npm.clone())]),
-            Bound::prod([n.clone(), Bound::pow(b(3), n.clone())])),
+        (
+            "2^(n+m) vs 3^n",
+            Bound::pow(b(2), npm.clone()),
+            Bound::pow(b(3), n.clone()),
+        ),
+        (
+            "2^(n+m) vs 1000^n",
+            Bound::pow(b(2), npm.clone()),
+            Bound::pow(b(1000), n.clone()),
+        ),
+        (
+            "2^(n+m) vs 4^n",
+            Bound::pow(b(2), npm.clone()),
+            Bound::pow(b(4), n.clone()),
+        ),
+        (
+            "2^(n+m) vs (2^n)^2",
+            Bound::pow(b(2), npm.clone()),
+            p(&Bound::pow(b(2), n.clone()), 2),
+        ),
+        (
+            "2^(n+m) vs (3^n)^2",
+            Bound::pow(b(2), npm.clone()),
+            p(&Bound::pow(b(3), n.clone()), 2),
+        ),
+        (
+            "(3^n)^2 vs 2^(n+m)",
+            p(&Bound::pow(b(3), n.clone()), 2),
+            Bound::pow(b(2), npm.clone()),
+        ),
+        (
+            "2^(n+m^2) vs 3^n",
+            Bound::pow(b(2), Bound::sum([n.clone(), p(&m, 2)])),
+            Bound::pow(b(3), n.clone()),
+        ),
+        (
+            "2^(n+m) vs max(3^n,3^m)",
+            Bound::pow(b(2), npm.clone()),
+            Bound::max_of([Bound::pow(b(3), n.clone()), Bound::pow(b(3), m.clone())]),
+        ),
+        (
+            "n*2^(n+m) vs n*3^n",
+            Bound::prod([n.clone(), Bound::pow(b(2), npm.clone())]),
+            Bound::prod([n.clone(), Bound::pow(b(3), n.clone())]),
+        ),
         // --- finding 3: must not claim a proved negative ---
-        ("2^(n*m) vs 2^max(n^2,m^2)", Bound::pow(b(2), Bound::prod([n.clone(), m.clone()])),
-            Bound::pow(b(2), Bound::max_of([p(&n, 2), p(&m, 2)]))),
+        (
+            "2^(n*m) vs 2^max(n^2,m^2)",
+            Bound::pow(b(2), Bound::prod([n.clone(), m.clone()])),
+            Bound::pow(b(2), Bound::max_of([p(&n, 2), p(&m, 2)])),
+        ),
         // --- my own counterexample ---
-        ("2^(n^2*m) vs 3^(n^2)", Bound::pow(b(2), Bound::prod([n.clone(), n.clone(), m.clone()])),
-            Bound::pow(b(3), p(&n, 2))),
+        (
+            "2^(n^2*m) vs 3^(n^2)",
+            Bound::pow(b(2), Bound::prod([n.clone(), n.clone(), m.clone()])),
+            Bound::pow(b(3), p(&n, 2)),
+        ),
     ];
 
     for (name, left, right) in cases {
         let verdict = compare(&left, &right);
         assert!(!verdict.is_decided(), "{name} must refuse, got {verdict:?}");
-        assert!(!verdict.left_covers_right(), "{name} must not pass a contract");
+        assert!(
+            !verdict.left_covers_right(),
+            "{name} must not pass a contract"
+        );
     }
 }
 
@@ -78,17 +120,25 @@ fn an_exponential_of_a_logarithm_is_a_power_and_is_compared_as_one() {
     );
     // And `4^(log_2 n)` is `n^2`.
     assert_eq!(
-        compare(&Bound::pow(b(4), Bound::log(b(2), n.clone())),
-                &Bound::prod([n.clone(), n.clone()])),
+        compare(
+            &Bound::pow(b(4), Bound::log(b(2), n.clone())),
+            &Bound::prod([n.clone(), n.clone()])
+        ),
         landav_compare::Comparison::Equal
     );
     // The review's reach case, now answered rather than refused: `n*m`
     // against `n^2` is genuinely incomparable.
     let verdict = compare(
-        &Bound::pow(b(2), Bound::sum([Bound::log(b(2), n.clone()), Bound::log(b(2), m.clone())])),
+        &Bound::pow(
+            b(2),
+            Bound::sum([Bound::log(b(2), n.clone()), Bound::log(b(2), m.clone())]),
+        ),
         &Bound::pow(b(4), Bound::log(b(2), n.clone())),
     );
-    assert!(matches!(verdict, landav_compare::Comparison::Incomparable(_)), "{verdict:?}");
+    assert!(
+        matches!(verdict, landav_compare::Comparison::Incomparable(_)),
+        "{verdict:?}"
+    );
     assert!(!verdict.left_covers_right());
 
     // A base that is not a power of the logarithm's base is a fractional
@@ -129,7 +179,10 @@ fn a_term_under_a_maximum_is_not_reported_incomparable() {
     // one variable settles it, whatever the other exponents are.
     let cubed = Bound::prod([n.clone(), n.clone(), n.clone()]);
     let verdict = compare(&cubed, &maxsq);
-    assert!(matches!(verdict, landav_compare::Comparison::Incomparable(_)), "{verdict:?}");
+    assert!(
+        matches!(verdict, landav_compare::Comparison::Incomparable(_)),
+        "{verdict:?}"
+    );
 }
 
 #[test]
@@ -138,19 +191,31 @@ fn the_cases_the_review_confirmed_correct_still_decide() {
     let p = |x: &Bound, k: usize| Bound::prod(std::iter::repeat_n(x.clone(), k));
 
     // The magnitude path, which the review verified sound.
-    assert_eq!(compare(&Bound::pow(b(3), n.clone()), &Bound::pow(b(2), n.clone())),
-        landav_compare::Comparison::Dominates);
-    assert_eq!(compare(&p(&Bound::pow(b(2), n.clone()), 2), &Bound::pow(b(4), n.clone())),
-        landav_compare::Comparison::Equal);
     assert_eq!(
-        compare(&Bound::prod([Bound::pow(b(2), n.clone()), Bound::pow(b(3), n.clone())]),
-                &Bound::pow(b(5), n.clone())),
+        compare(&Bound::pow(b(3), n.clone()), &Bound::pow(b(2), n.clone())),
+        landav_compare::Comparison::Dominates
+    );
+    assert_eq!(
+        compare(
+            &p(&Bound::pow(b(2), n.clone()), 2),
+            &Bound::pow(b(4), n.clone())
+        ),
+        landav_compare::Comparison::Equal
+    );
+    assert_eq!(
+        compare(
+            &Bound::prod([Bound::pow(b(2), n.clone()), Bound::pow(b(3), n.clone())]),
+            &Bound::pow(b(5), n.clone())
+        ),
         landav_compare::Comparison::Dominates,
         "2^n*3^n is 6^n, which beats 5^n"
     );
     // The exponent path, on the case the review confirmed correct.
-    assert_eq!(compare(&Bound::pow(b(2), p(&n, 2)), &Bound::pow(b(1000), n.clone())),
-        landav_compare::Comparison::Dominates, "a strictly larger exponent beats any base");
+    assert_eq!(
+        compare(&Bound::pow(b(2), p(&n, 2)), &Bound::pow(b(1000), n.clone())),
+        landav_compare::Comparison::Dominates,
+        "a strictly larger exponent beats any base"
+    );
 }
 
 #[test]
@@ -168,7 +233,10 @@ fn a_term_in_an_exponent_that_costs_nothing_does_not_annihilate_the_rest() {
     let ghost = Bound::pow(b(2), Bound::sum([nothing, m.clone()]));
 
     // The bound it *is*, and the two it must not be confused with.
-    assert_eq!(compare(&ghost, &Bound::pow(b(2), m.clone())), Comparison::Equal);
+    assert_eq!(
+        compare(&ghost, &Bound::pow(b(2), m.clone())),
+        Comparison::Equal
+    );
     assert!(!compare(&Bound::constant(1), &ghost).left_covers_right());
     assert!(
         !compare(&Bound::prod([n.clone(), n.clone()]), &ghost).left_covers_right(),
@@ -186,16 +254,24 @@ fn a_constant_added_to_an_exponent_does_not_make_it_exponential() {
     // derived `n^100`. A tree height is written this way, so the shape is not
     // contrived.
     let n = Bound::var("n");
-    let height = Bound::pow(b(2), Bound::sum([Bound::constant(1), Bound::log(b(2), n.clone())]));
+    let height = Bound::pow(
+        b(2),
+        Bound::sum([Bound::constant(1), Bound::log(b(2), n.clone())]),
+    );
 
     assert_eq!(compare(&height, &n), Comparison::Equal);
     assert_eq!(
         compare(&height, &Bound::prod([n.clone(), n.clone()])),
         Comparison::DominatedBy
     );
-    assert!(!compare(&height, &Bound::prod(std::iter::repeat_n(n.clone(), 100))).left_covers_right());
+    assert!(
+        !compare(&height, &Bound::prod(std::iter::repeat_n(n.clone(), 100))).left_covers_right()
+    );
     // The `max` form reaches the same arm through a different route.
-    let under_max = Bound::pow(b(2), Bound::max_of([Bound::constant(3), Bound::log(b(2), n.clone())]));
+    let under_max = Bound::pow(
+        b(2),
+        Bound::max_of([Bound::constant(3), Bound::log(b(2), n.clone())]),
+    );
     assert_eq!(compare(&under_max, &n), Comparison::Equal);
 }
 
@@ -207,7 +283,10 @@ fn an_exponent_carrying_a_logarithm_no_rewrite_reaches_refuses() {
     // `Atom::Exp` reported it as dominating `n^5`. The rewrite that would
     // decide it is `b^(c * x) = (b^c)^x`; until then it refuses.
     let n = Bound::var("n");
-    let thrice = Bound::pow(b(2), Bound::prod([Bound::constant(3), Bound::log(b(2), n.clone())]));
+    let thrice = Bound::pow(
+        b(2),
+        Bound::prod([Bound::constant(3), Bound::log(b(2), n.clone())]),
+    );
     let fifth = Bound::prod(std::iter::repeat_n(n.clone(), 5));
 
     assert_eq!(
@@ -387,7 +466,11 @@ fn a_verdict_a_variables_growth_contradicts_is_refused() {
 
     let overlooked: Vec<(&str, Bound, Bound)> = vec![
         ("n^5 vs log m", pow(&n, 5), log(&m)),
-        ("n^5 vs n*log m", pow(&n, 5), Bound::prod([n.clone(), log(&m)])),
+        (
+            "n^5 vs n*log m",
+            pow(&n, 5),
+            Bound::prod([n.clone(), log(&m)]),
+        ),
         ("2^n vs m^5", Bound::pow(b(2), n.clone()), pow(&m, 5)),
         ("2^m vs n^5", Bound::pow(b(2), m.clone()), pow(&n, 5)),
         (
@@ -407,8 +490,14 @@ fn a_verdict_a_variables_growth_contradicts_is_refused() {
             matches!(verdict, Comparison::Incomparable(_)),
             "{name} must be incomparable, got {verdict:?}"
         );
-        assert!(!verdict.left_covers_right(), "{name} must not pass a contract");
-        assert!(!compare(&right, &left).left_covers_right(), "{name}, reversed");
+        assert!(
+            !verdict.left_covers_right(),
+            "{name} must not pass a contract"
+        );
+        assert!(
+            !compare(&right, &left).left_covers_right(),
+            "{name}, reversed"
+        );
     }
 }
 
@@ -427,7 +516,10 @@ fn two_exponentials_in_one_variable_are_left_to_the_bases() {
     let right = Bound::prod([Bound::pow(b(4), v.clone()), v.clone()]);
 
     assert!(!compare(&left, &right).left_covers_right());
-    assert!(!compare(&left, &right).is_decided(), "the bases differ beneath unequal cofactors");
+    assert!(
+        !compare(&left, &right).is_decided(),
+        "the bases differ beneath unequal cofactors"
+    );
 }
 
 #[test]
@@ -441,25 +533,46 @@ fn the_veto_does_not_fire_on_a_verdict_that_was_right() {
     let log = |x: &Bound| Bound::log(b(2), x.clone());
 
     // A larger stratum, and a larger degree inside one.
-    assert_eq!(compare(&Bound::pow(b(2), n.clone()), &pow(&n, 5)), Comparison::Dominates);
-    assert_eq!(compare(&pow(&n, 2), &Bound::prod([n.clone(), pow(&log(&n), 5)])), Comparison::Dominates);
-    // A logarithm is the whole difference.
-    assert_eq!(compare(&Bound::prod([n.clone(), log(&n)]), &n), Comparison::Dominates);
-    // An extra variable on the winning side is not a veto: it only helps.
-    assert_eq!(compare(&Bound::prod([n.clone(), m.clone()]), &log(&n)), Comparison::Dominates);
     assert_eq!(
-        compare(&Bound::prod([n.clone(), Bound::pow(b(2), m.clone())]), &Bound::pow(b(2), m.clone())),
+        compare(&Bound::pow(b(2), n.clone()), &pow(&n, 5)),
+        Comparison::Dominates
+    );
+    assert_eq!(
+        compare(&pow(&n, 2), &Bound::prod([n.clone(), pow(&log(&n), 5)])),
+        Comparison::Dominates
+    );
+    // A logarithm is the whole difference.
+    assert_eq!(
+        compare(&Bound::prod([n.clone(), log(&n)]), &n),
+        Comparison::Dominates
+    );
+    // An extra variable on the winning side is not a veto: it only helps.
+    assert_eq!(
+        compare(&Bound::prod([n.clone(), m.clone()]), &log(&n)),
+        Comparison::Dominates
+    );
+    assert_eq!(
+        compare(
+            &Bound::prod([n.clone(), Bound::pow(b(2), m.clone())]),
+            &Bound::pow(b(2), m.clone())
+        ),
         Comparison::Dominates
     );
     // Two spellings of one quantity still tie - the exponential component of
     // a rate is a flag, so `2^n * 2^n` does not read as twice `4^n`.
     assert_eq!(
-        compare(&pow(&Bound::pow(b(2), n.clone()), 2), &Bound::pow(b(4), n.clone())),
+        compare(
+            &pow(&Bound::pow(b(2), n.clone()), 2),
+            &Bound::pow(b(4), n.clone())
+        ),
         Comparison::Equal
     );
     // And a proved negative stays proved.
     assert!(matches!(
-        compare(&Bound::prod([n.clone(), pow(&m, 2)]), &Bound::prod([pow(&n, 2), m.clone()])),
+        compare(
+            &Bound::prod([n.clone(), pow(&m, 2)]),
+            &Bound::prod([pow(&n, 2), m.clone()])
+        ),
         Comparison::Incomparable(_)
     ));
 }
@@ -513,7 +626,10 @@ fn a_nested_logarithms_depth_is_what_it_grows_like_not_how_it_is_spelled() {
     // the logarithm and this comparator does not keep constants - so the
     // depth comes out 1 and not 2.
     let squared = Bound::prod([n.clone(), n.clone()]);
-    assert_eq!(compare(&log(&log(&exp(&squared))), &log(&n)), Comparison::Equal);
+    assert_eq!(
+        compare(&log(&log(&exp(&squared))), &log(&n)),
+        Comparison::Equal
+    );
 }
 
 #[test]
@@ -547,7 +663,10 @@ fn a_logarithm_of_an_exponential_is_not_covered_by_a_nested_logarithm() {
 
     // A proved negative, not a refusal: with `m` fixed the derived side wins
     // on `n`, and with `n` fixed the declared side wins on `m`.
-    assert!(matches!(verdict, Comparison::Incomparable(_)), "{verdict:?}");
+    assert!(
+        matches!(verdict, Comparison::Incomparable(_)),
+        "{verdict:?}"
+    );
     assert!(
         !verdict.left_covers_right(),
         "the declaration does not cover the derived bound and must not pass"
@@ -596,6 +715,9 @@ fn the_rates_still_answer_where_the_levels_refuse() {
         &Bound::prod([Bound::pow(b(2), v.clone()), w.clone()]),
         &Bound::prod([Bound::pow(b(4), v.clone()), k.clone()]),
     );
-    assert!(matches!(verdict, Comparison::Incomparable(_)), "{verdict:?}");
+    assert!(
+        matches!(verdict, Comparison::Incomparable(_)),
+        "{verdict:?}"
+    );
     assert!(!verdict.left_covers_right());
 }
