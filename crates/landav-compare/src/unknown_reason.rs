@@ -139,19 +139,11 @@ pub enum UnknownReason {
     /// being approximated.
     #[error("the combined bases of two exponential terms are too large to compare exactly")]
     ExponentialMagnitudeOverflow,
-    /// A `log` whose argument is not a bare variable.
-    ///
-    /// Expansion normalises a logarithm until its argument is one - see
-    /// [`crate::expansion`] - so this is unreachable from [`crate::compare`]
-    /// and is the enforcement point for a [`crate::Monomial`] assembled by
-    /// hand, which anything may do through its public constructors.
-    #[error("a logarithm's argument is not a variable, so it is outside the comparable fragment")]
-    LogArgumentUndecided,
     /// A logarithm of a logarithm.
     ///
     /// `log(log n)` is a real growth class and the refusal is not about
-    /// representing it: [`crate::Atom::Log`] holds a whole bound and would
-    /// take it. It is about *placing* it. The polylog stratum is compared
+    /// representing it: [`crate::Atom::Log`] holds a depth and would take any
+    /// of them. It is about *placing* it. The polylog stratum is compared
     /// componentwise over atoms treated as independent, and `log(log n)` is
     /// not independent of `log n` - it is strictly below it. A componentwise
     /// test would return incomparable, which is a false claim rather than a

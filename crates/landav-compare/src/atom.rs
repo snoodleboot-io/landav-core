@@ -17,14 +17,38 @@ use crate::canonical_key::CanonicalKey;
 ///
 /// An exponential keeps its base, because `2^n` and `3^n` are *not* the same
 /// class.
+///
+/// # Why a logarithm holds a depth and a variable rather than a bound
+///
+/// It held a whole [`landav_bound::Bound`], and its nesting depth was then
+/// read back off that bound's *syntax* by counting `Trans { kind: Log }`
+/// layers. Depth is a growth rate - see [`crate::Rate`] - so a syntactic count
+/// is only right where the syntax is normalised all the way down, and
+/// expansion could not always get there: `log(log(2^n * k))` is
+/// `log(n + log k)`, which grows like **one** logarithm, and was counted as
+/// two because the power sat inside a product where the `log(b^x)` identity
+/// did not reach. The comparator acted on the fiction, and a readability gate
+/// had to stand in front of every rule that read a depth. `LAN-143`.
+///
+/// Holding `log^depth(var)` instead makes the depth the thing itself rather
+/// than a reading of something else, and it makes the normalisation
+/// [`crate::expansion`] performs unrepresentable to get wrong: there is no way
+/// to spell an atom whose argument is a compound bound, so there is no state
+/// in which a rate is computed from one. That is also why no
+/// `LogArgumentUndecided` refusal survives - it named a monomial that can no
+/// longer be built.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Atom {
     /// An input-size variable.
     Var(VarId),
-    /// `log(arg)`, to within a constant factor. See the note above on bases.
+    /// `log^depth(var)`, to within a constant factor. See the notes above on
+    /// bases and on why this is not a bound.
     Log {
-        /// What is being taken the logarithm of.
-        arg: CanonicalKey,
+        /// How many logarithms, nested: 1 is `log v`, 2 is `log(log v)`.
+        /// Never zero - a zero-deep logarithm is the variable itself.
+        depth: u32,
+        /// The variable at the bottom of the nest.
+        var: VarId,
     },
     /// `base ^ arg`.
     Exp {
@@ -36,6 +60,19 @@ pub enum Atom {
 }
 
 impl Atom {
+    /// `log^depth(var)`, with `depth` clamped away from zero.
+    ///
+    /// A zero-deep logarithm is the variable itself and this constructor is
+    /// never called with one; clamping rather than asserting keeps the type's
+    /// invariant total, and `Atom::Var` is the right way to say that anyway.
+    #[must_use]
+    pub const fn log(depth: u32, var: VarId) -> Self {
+        Self::Log {
+            depth: if depth == 0 { 1 } else { depth },
+            var,
+        }
+    }
+
     /// How many logarithms this atom is, nested: `log n` is 1 and
     /// `log(log n)` is 2. Zero for anything that is not a logarithm.
     ///
@@ -44,36 +81,24 @@ impl Atom {
     /// that summed them into one logarithmic degree would make
     /// `(log log n)^2` outrank `log n`. See [`crate::Rate`].
     #[must_use]
-    pub fn log_depth(&self) -> u32 {
-        use landav_bound::{BoundKind, TransKind};
-
-        let Self::Log { arg } = self else {
-            return 0;
-        };
-        let mut depth = 1;
-        let mut inner = arg.bound();
-        while let BoundKind::Trans {
-            kind: TransKind::Log,
-            arg: logged,
-            ..
-        } = inner.kind()
-        {
-            depth += 1;
-            inner = logged;
+    pub const fn log_depth(&self) -> u32 {
+        match self {
+            Self::Log { depth, .. } => *depth,
+            Self::Var(_) | Self::Exp { .. } => 0,
         }
-        depth
     }
 
     /// Which variables this atom's growth depends on.
     ///
-    /// For a variable, itself. For a logarithm or an exponential, every
-    /// variable of its argument: `log(n * m)` is `log n + log m`, so it is
-    /// logarithmic in each, and `2^(n * m)` is exponential in each.
+    /// For a variable, itself. For a logarithm, the one variable at the bottom
+    /// of its nest - `log(n * m)` is `log n + log m`, so expansion has already
+    /// split it into one atom per variable. For an exponential, every variable
+    /// of its exponent: `2^(n * m)` is exponential in each.
     #[must_use]
     pub fn vars(&self) -> Vec<VarId> {
         match self {
-            Self::Var(var) => vec![var.clone()],
-            Self::Log { arg } | Self::Exp { arg, .. } => arg.bound().vars(),
+            Self::Var(var) | Self::Log { var, .. } => vec![var.clone()],
+            Self::Exp { arg, .. } => arg.bound().vars(),
         }
     }
 
@@ -87,5 +112,38 @@ impl Atom {
             Self::Log { .. } => HardyLevel::Polylog,
             Self::Exp { .. } => HardyLevel::Exponential,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Atom;
+    use landav_bound::VarId;
+
+    #[test]
+    fn a_variable_is_no_logarithms_deep() {
+        assert_eq!(Atom::Var(VarId::new("n")).log_depth(), 0);
+    }
+
+    #[test]
+    fn a_logarithm_is_as_deep_as_it_was_built() {
+        assert_eq!(Atom::log(1, VarId::new("n")).log_depth(), 1);
+        assert_eq!(Atom::log(7, VarId::new("n")).log_depth(), 7);
+    }
+
+    #[test]
+    fn a_zero_deep_logarithm_is_not_representable() {
+        // A zero-deep logarithm is the variable itself, and `Atom::Var` is
+        // how to say that. Clamping keeps the invariant total rather than
+        // making the constructor fallible for a case no caller has.
+        assert_eq!(Atom::log(0, VarId::new("n")).log_depth(), 1);
+    }
+
+    #[test]
+    fn a_logarithm_depends_on_the_variable_at_the_bottom_of_its_nest() {
+        assert_eq!(
+            Atom::log(3, VarId::new("n")).vars(),
+            vec![VarId::new("n")]
+        );
     }
 }

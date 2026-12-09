@@ -43,17 +43,28 @@ use crate::unknown_reason::UnknownReason;
 /// | `log(a * b)` | `log a + log b` | the defining identity |
 /// | `log(a + b)` | `max(log a, log b)` | `log` is monotone, so this is `log(max(a, b))` to within `log 2` |
 /// | `log(b ^ x)` | `x` | `x * log b`, and `log b` is a constant |
-/// | `log(log x)` | an atom, refused later | see [`UnknownReason::NestedLogarithm`] |
+/// | `log(log x)` | `log` of each monomial of `log x` | `log(max M) = max(log M)` |
 ///
 /// The first two land on the same thing, because a sum and a maximum are the
 /// same class: both contribute the union of the operands' logarithms.
 ///
-/// The last row is the one exception to the invariant, and it is deliberate.
-/// Refusing here would throw before any comparison, and a bound carrying a
-/// term nothing needed would refuse on it - the property
-/// [`crate::domination`] keeps by holding a reason rather than raising it. So
-/// a nested logarithm becomes an atom like any other and
-/// [`crate::Monomial::compare`] refuses on it only if the answer turns on it.
+/// The last row is the one rewrite that goes through an expansion rather than
+/// the syntax, and that is what makes a nest's **depth** honest rather than a
+/// count of `Trans { kind: Log }` layers. `log(log(2^n * k))` is
+/// `log(n + log k)` and grows like *one* logarithm; read off the syntax it is
+/// two, because the power sits inside a product where the `log(b^x)` identity
+/// cannot see it. Expanding the inner logarithm first reaches it -
+/// `log(2^n * k)` is `max(n, log k)` - and logging that gives
+/// `max(log n, log(log k))`, each term at its true depth. [`Atom::Log`] stores
+/// that depth, so the comparator can no longer read a depth that is not
+/// there. `LAN-143`.
+///
+/// A nested logarithm is still only *placed* by
+/// [`crate::Monomial::compare`], which refuses on it when the answer turns on
+/// it - see [`UnknownReason::NestedLogarithm`]. Refusing here instead would
+/// throw before any comparison, and a bound carrying a term nothing needed
+/// would refuse on it; [`crate::domination`] keeps that property by holding a
+/// reason rather than raising it.
 pub type Expanded = Vec<Monomial>;
 
 /// Expands `bound`, or refuses.
@@ -305,45 +316,6 @@ fn or_one(monomials: Expanded) -> Expanded {
     monomials
 }
 
-/// `bound`, which must be a logarithm, rewritten by `log(b^x) = x` where that
-/// identity reaches - returning the bound the logarithm *is*.
-///
-/// Applied at any depth of a nest of logarithms and not only one level in,
-/// because the depth of a surviving nest is read as a growth rate by
-/// [`crate::Rate`] and a nest that has not been cancelled all the way down
-/// reports a rate it does not have. `log(log(log(2^n)))` is `log(log n)`:
-/// counted syntactically it is three logarithms deep, and it grows like two.
-/// A monomial carrying it was reported as incomparable to `log(log n)` when it
-/// is exactly `k` times it. `LAN-140`.
-///
-/// `None` when the identity reaches nothing, which is the ordinary case:
-/// `log(log n)` really is two deep.
-fn cancel_log_of_power(bound: &Bound) -> Option<Bound> {
-    let BoundKind::Trans {
-        kind: TransKind::Log,
-        base,
-        arg,
-    } = bound.kind()
-    else {
-        return None;
-    };
-
-    // `log(b^x) = x * log b`, and `log b` is a constant this comparator
-    // discards.
-    if let BoundKind::Trans {
-        kind: TransKind::Pow,
-        arg: exponent,
-        ..
-    } = arg.kind()
-    {
-        return Some(exponent.clone());
-    }
-
-    // Nothing cancels at this level. If something cancels further down, this
-    // logarithm is a logarithm of whatever that left behind.
-    Some(Bound::log(*base, cancel_log_of_power(arg)?))
-}
-
 /// Whether `bound` has a `log` anywhere inside it.
 ///
 /// Bounded by `landav_bound::MAX_DEPTH`, which every `Bound` carries a
@@ -385,15 +357,19 @@ fn exponent_of(root: Base, power: Base) -> Option<u32> {
 
 /// Appends the monomials of `log(arg)` to `out`.
 ///
-/// Every [`Atom::Log`] this function builds has a bare [`BoundKind::Var`]
-/// inside it - which is the invariant the componentwise comparison in
-/// [`crate::Monomial::compare`] needs, and the reason this walk exists - with
-/// the single exception of a nested logarithm, which is carried as an atom and
-/// refused by the comparison if it matters. The rewrites are tabulated on
-/// [`Expanded`].
+/// Every [`Atom::Log`] this function builds names one variable and the depth
+/// it is nested to, which is the invariant the componentwise comparison in
+/// [`crate::Monomial::compare`] needs and the reason this walk exists: a
+/// logarithm of a compound argument is *not* independent of the logarithms of
+/// its parts, so it has to be broken into them rather than compared as an atom
+/// of its own. The rewrites are tabulated on [`Expanded`].
 ///
 /// Recursion descends the argument, so it is bounded by the same
-/// `landav_bound::MAX_DEPTH` that bounds [`push_monomials`].
+/// `landav_bound::MAX_DEPTH` that bounds [`push_monomials`]. The nested case
+/// expands its own argument, which costs one pass down the nest per level and
+/// so is linear in its height; the classification at the top of this function
+/// already costs that, so a tower of logarithms is quadratic in its height
+/// either way, with `MAX_DEPTH` the ceiling on that height.
 fn push_logarithm(
     arg: &Bound,
     out: &mut Expanded,
@@ -453,57 +429,95 @@ fn push_logarithm(
             arg: exponent,
             ..
         } => push_monomials(exponent, out, budget)?,
-        // Kept whole, as `log(log x)`, rather than refused here. This is the
-        // one argument shape that reaches a monomial without a bare variable
-        // inside it, and `Monomial::refusal` is where it is answered - late,
-        // so that a term the comparison does not need cannot sink it.
+        // A logarithm of a logarithm, which is the one case that has to go
+        // through the expansion of its own argument rather than a syntactic
+        // rewrite.
+        //
+        // `log(X)` is `log(max(M1, .., Mk))` for the monomials `X` expands
+        // into, which is `max(log M1, .., log Mk)` because `log` is monotone;
+        // and `log` of one monomial is the maximum of the logarithms of its
+        // atoms, because `log(prod Aj^ej) = sum ej * log Aj` and a sum is a
+        // maximum to within the number of terms. So the inner logarithm is
+        // expanded and every monomial it yields is logged in turn.
+        //
+        // Going through the expansion and not the syntax is what makes the
+        // resulting depth honest. The rewrite this replaces cancelled
+        // `log(b^y)` wherever that identity reached and took whatever was
+        // left as an atom holding a whole bound, counting its depth by
+        // syntax - so `log(log(2^n * k))`, which is `log(n + log k)` and
+        // grows like one logarithm, was counted as two, because the power sat
+        // inside a product the identity could not see past. Expanding reaches
+        // it: `log(2^n * k)` expands to `max(n, log k)`, and logging that
+        // gives `max(log n, log(log k))`, which is what it is. `LAN-143`.
         BoundKind::Trans {
             kind: TransKind::Log,
             ..
         } => {
-            // `log(log(b^y))` is `log(y)`, because the inner logarithm is not
-            // a logarithm at all when its argument is a power:
-            // `log(b^y) = y * log b` and `log b` is a constant this
-            // comparator discards.
-            //
-            // Normalising here rather than letting the nested atom stand is
-            // not a refinement, it is a soundness fix. The atom's stratum is a
-            // *guess* - `Atom::Log` is `Polylog` whatever is inside it - and
-            // `Monomial::compare` decides on the stratum before it consults
-            // `Monomial::refusal`, so the guess is acted on. That made
-            // `log(log(2^(2^(n^2))))`, which is exactly `n^2`, come back as
-            // dominated by a declared `n`. `LAN-141`.
-            if let Some(reduced) = cancel_log_of_power(arg) {
-                return push_logarithm(&reduced, out, budget);
+            for monomial in &expand(arg, budget)? {
+                push_log_of_monomial(monomial, out, budget)?;
             }
-
-            let mut monomial = Monomial::constant();
-            monomial.multiply(
-                Atom::Log {
-                    arg: CanonicalKey::new(arg.clone()),
-                },
-                1,
-            );
-            out.push(monomial);
         }
         // `log` of a magnitude is a magnitude. Reached through a product such
         // as `log(3 * n)`, whose constant factor contributes this; the
         // enclosing comparison drops it, because a constant monomial is
         // dominated by any other.
         BoundKind::Const(_) => out.push(Monomial::constant()),
-        BoundKind::Var(_) => {
+        BoundKind::Var(var) => {
             let mut monomial = Monomial::constant();
-            monomial.multiply(
-                Atom::Log {
-                    arg: CanonicalKey::new(arg.clone()),
-                },
-                1,
-            );
+            monomial.multiply(Atom::log(1, var.clone()), 1);
             out.push(monomial);
         }
     }
 
     Ok(())
+}
+
+/// Appends the monomials of `log(monomial)` to `out`.
+///
+/// `log(prod Aj^ej)` is `sum ej * log(Aj)`, and a sum is a maximum to within
+/// the number of terms, so this is the union of the atoms' logarithms with the
+/// exponents dropped - they are constant multipliers, which this comparator
+/// does not keep. A monomial with no atoms is the constant class and its
+/// logarithm is a magnitude.
+fn push_log_of_monomial(
+    monomial: &Monomial,
+    out: &mut Expanded,
+    budget: ExpansionBudget,
+) -> Result<(), UnknownReason> {
+    if out.len() > budget.monomials() {
+        return Err(UnknownReason::ExpansionBudget {
+            budget: budget.monomials(),
+        });
+    }
+
+    if monomial.factors().is_empty() {
+        out.push(Monomial::constant());
+        return Ok(());
+    }
+
+    for atom in monomial.factors().keys() {
+        match atom {
+            // One logarithm deeper than it was.
+            Atom::Var(var) => push_atom(Atom::log(1, var.clone()), out),
+            Atom::Log { depth, var } => {
+                push_atom(Atom::log(depth.saturating_add(1), var.clone()), out);
+            }
+            // An exponential's logarithm is not a logarithm at all:
+            // `log(b^x) = x * log b` and `log b` is a constant this
+            // comparator discards, so the exponent is the whole answer and
+            // expands as it stands.
+            Atom::Exp { arg, .. } => push_monomials(arg.bound(), out, budget)?,
+        }
+    }
+
+    Ok(())
+}
+
+/// Appends the monomial that is `atom` alone.
+fn push_atom(atom: Atom, out: &mut Expanded) {
+    let mut monomial = Monomial::constant();
+    monomial.multiply(atom, 1);
+    out.push(monomial);
 }
 
 /// Every product of one monomial from each side.

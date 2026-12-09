@@ -465,17 +465,24 @@ fn the_veto_does_not_fire_on_a_verdict_that_was_right() {
 }
 
 #[test]
-fn a_growth_rate_is_only_consulted_where_every_atom_can_be_read() {
-    // `Rate` reads growth off the atoms, and the logarithmic component is the
-    // *syntactic* nesting depth. Expansion cancels `log(b^x)` where that
-    // identity reaches, but `log(log(2^n * k))` has the power inside a
-    // product, so nothing cancels and the atom is recorded two logarithms
-    // deep when it is `log(n + log k)` and grows like one.
+fn a_nested_logarithms_depth_is_what_it_grows_like_not_how_it_is_spelled() {
+    // `Rate` reads a logarithm's growth off its nesting depth, so the depth
+    // has to be the real one. It used to be a count of syntactic `log` layers,
+    // and expansion normalised the syntax only where the `log(b^x)` identity
+    // reached: `log(log(2^n * k))` has the power inside a product, so nothing
+    // cancelled and the atom was recorded two logarithms deep when it is
+    // `log(n + log k)` and grows like one.
     //
-    // The rates then found a variable each side beat the other in - this
-    // comparison's strongest claim, a *proved* negative - on the strength of
-    // a number that was a fiction. `Monomial::refusal` already names that
-    // fragment, so it gates the rates. `LAN-140`.
+    // Two rules then read that fiction. The rates found a variable each side
+    // beat the other in - this comparison's strongest claim, a *proved*
+    // negative - and `k * log(log(log(2^n)))`, which is exactly `k` times
+    // `log(log n)`, came back incomparable to it. A readability gate stood in
+    // front of both rules to stop them being computed from a depth that was
+    // not there.
+    //
+    // `Atom::Log` now holds the depth rather than a bound to count layers of,
+    // and a nested logarithm is normalised by expanding its own argument, so
+    // the depth is honest by construction and the gate is gone. `LAN-143`.
     let n = Bound::var("n");
     let m = Bound::var("m");
     let k = Bound::var("k");
@@ -489,17 +496,62 @@ fn a_growth_rate_is_only_consulted_where_every_atom_can_be_read() {
     let multiple = Bound::prod([k.clone(), log(&log(&log(&exp(&n))))]);
     assert_eq!(compare(&multiple, &log(&log(&n))), Comparison::Dominates);
 
-    // Where the nest cannot be cancelled the answer is a refusal, which is
-    // sound. The truth here is `Dominates` - `log(n + log k) >= log n` - and
-    // giving that up is the price of not guessing.
+    // `log(log(2^n * k))` is `log(n + log k)`, which is
+    // `max(log n, log(log k))`. Expanding the inner logarithm first is what
+    // reaches that: `log(2^n * k)` is `max(n, log k)`. Both of these were
+    // refusals under the gate - sound, and the price of not guessing - and
+    // the truth is decidable, so they are decided now.
     let buried = log(&log(&Bound::prod([exp(&n), k.clone()])));
-    assert!(!compare(&buried, &log(&n)).is_decided());
+    assert_eq!(compare(&buried, &log(&n)), Comparison::Dominates);
+    assert_eq!(
+        compare(&log(&n), &Bound::sum([buried, log(&m)])),
+        Comparison::DominatedBy
+    );
 
-    // And the same gate on `escapes`, which is a second way to publish a
-    // proved negative: `log n` was proved to escape a side holding
-    // `log(log(2^n * k))`, which is itself `Theta(log n)`.
-    let side = Bound::sum([buried, log(&m)]);
-    assert!(!compare(&log(&n), &side).is_decided());
+    // `log(log(2^(n^2)))` is `log(n^2)`, which is `2 * log n`. Logging a
+    // monomial drops its exponents, because they are constant multipliers on
+    // the logarithm and this comparator does not keep constants - so the
+    // depth comes out 1 and not 2.
+    let squared = Bound::prod([n.clone(), n.clone()]);
+    assert_eq!(compare(&log(&log(&exp(&squared))), &log(&n)), Comparison::Equal);
+}
+
+#[test]
+fn a_logarithm_of_an_exponential_is_not_covered_by_a_nested_logarithm() {
+    // The false pass `LAN-143` was filed for, and the case the `LAN-140`
+    // rates *endorsed* rather than caught: `rate_order` answered `Greater` and
+    // confirmed the stratum test, because the depth it audits with came from
+    // the same wrong reading.
+    //
+    // `log(2^n * m) = n + log m`, so the derived bound is `log(n + log m)`,
+    // which is one logarithm deep and not two. The declared bound is
+    // `m * log(log n)`. At `m = 1` the declared is `log(log n)` against a
+    // derived `log n`, so the derived is unboundedly larger and the
+    // declaration does not cover it. `Bound::eval` at `m = 1`: declared 2, 3,
+    // 3 against derived 4, 5, 6 for `n` of 16, 32, 63.
+    //
+    // The stratum test decided this on its own - the declared side is
+    // `Polynomial` because of the `m`, the derived side is `Polylog` - and a
+    // higher stratum only dominates a lower one when the two are read in the
+    // same variables. Here they are not: `m` held at 1, the declared side is
+    // the *slower* of the two.
+    let n = Bound::var("n");
+    let m = Bound::var("m");
+    let log = |x: &Bound| Bound::log(b(2), x.clone());
+    let exp = |x: &Bound| Bound::pow(b(2), x.clone());
+
+    let declared = Bound::prod([m.clone(), log(&log(&n))]);
+    let derived = log(&log(&Bound::prod([exp(&n), m.clone()])));
+
+    let verdict = compare(&declared, &derived);
+
+    // A proved negative, not a refusal: with `m` fixed the derived side wins
+    // on `n`, and with `n` fixed the declared side wins on `m`.
+    assert!(matches!(verdict, Comparison::Incomparable(_)), "{verdict:?}");
+    assert!(
+        !verdict.left_covers_right(),
+        "the declaration does not cover the derived bound and must not pass"
+    );
 }
 
 #[test]
@@ -507,7 +559,9 @@ fn a_logarithm_of_a_power_cancels_at_any_depth_of_the_nest() {
     // `LAN-141` cancelled `log(b^x)` one level in, which left
     // `log(log(2^n))` - which is `log n` - counted as two logarithms deep.
     // Depth is read as a growth rate, so a nest has to be cancelled all the
-    // way down. `LAN-140`.
+    // way down. `LAN-140` recursed the rewrite to do that; `LAN-143` replaced
+    // it with expanding the nest's own argument, which reaches the same cases
+    // and the ones a syntactic rewrite cannot see.
     let n = Bound::var("n");
     let log = |x: &Bound| Bound::log(b(2), x.clone());
     let exp = |x: &Bound| Bound::pow(b(2), x.clone());
@@ -518,16 +572,18 @@ fn a_logarithm_of_a_power_cancels_at_any_depth_of_the_nest() {
     // than refused as a nested logarithm.
     assert_eq!(compare(&log(&log(&exp(&n))), &log(&n)), Comparison::Equal);
 
-    // Three levels down, cancelling leaves `log(log n)` - genuinely nested,
-    // so still unreadable and still refused. The point of cancelling was not
-    // to decide this pair but to stop the *depth* being wrong, because a
-    // wrong depth is what let the rates publish a false negative.
+    // Three levels down, what is left is `log(log n)` - genuinely two deep on
+    // both sides, and a componentwise comparison over the polylog stratum
+    // treats atoms as independent, which `log n` and `log(log n)` are not. So
+    // this still refuses. Normalising was never about deciding this pair: it
+    // was about the *depth* not being wrong, because a wrong depth is what let
+    // the rates publish a false negative.
     assert!(!compare(&log(&log(&log(&exp(&n)))), &log(&log(&n))).is_decided());
 }
 
 #[test]
 fn the_rates_still_answer_where_the_levels_refuse() {
-    // The gate must not take this away. Two sides exponential in the same
+    // The reconciliation must not take this away. Two sides exponential in the same
     // variable with different bases are left to the base arithmetic, which
     // refuses when the cofactors differ - but each side here is also
     // unbounded in a variable the other never mentions, and that is a proof
