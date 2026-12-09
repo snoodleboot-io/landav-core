@@ -228,9 +228,7 @@ fn decide(declared: &Bound, derived: &Bound) -> ContractVerdict {
 /// [`ContractVerdict::Honoured`]: covering the floor says nothing whatever
 /// about the regions above it.
 fn decide_partial(declared: &Bound, bound: &Bound, holes: &[Hole]) -> ContractVerdict {
-    let floor = Substitution::from_bindings(
-        holes.iter().map(|hole| (hole.var(), Bound::zero())),
-    );
+    let floor = Substitution::from_bindings(holes.iter().map(|hole| (hole.var(), Bound::zero())));
 
     // `apply_checked` and not `apply`. `apply` widens to `omega` when a budget
     // is exceeded, which is sound for an upper bound and exactly wrong here:
@@ -443,7 +441,9 @@ mod tests {
         let crossing = Bound::prod([Bound::var("n"), Bound::var("n"), Bound::var("m")]);
         let verdict = check(
             &declared("n*m^2"),
-            Some(&partial(|hole| Bound::sum([crossing.clone(), hole.clone()]))),
+            Some(&partial(|hole| {
+                Bound::sum([crossing.clone(), hole.clone()])
+            })),
         );
         assert_eq!(verdict.tag(), "violated");
     }
@@ -520,10 +520,7 @@ mod tests {
         let derived = Bound::pow(base(2), Bound::var("n"));
         let declaration = CostDeclaration::Declared {
             text: "2^(2n)".to_owned(),
-            bound: Bound::pow(
-                base(2),
-                Bound::prod([Bound::constant(2), Bound::var("n")]),
-            ),
+            bound: Bound::pow(base(2), Bound::prod([Bound::constant(2), Bound::var("n")])),
         };
         let verdict = check(&declaration, Some(&exact(derived)));
         assert_eq!(verdict.tag(), "not-checked", "{verdict:?}");

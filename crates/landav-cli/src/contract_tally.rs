@@ -160,7 +160,10 @@ mod tests {
         let mut tally = ContractTally::default();
         tally.record(&ContractVerdict::Honoured);
         tally.record(&ContractVerdict::Honoured);
-        assert_eq!(tally.clause(), Some("contracts: 2 of 2 honoured".to_owned()));
+        assert_eq!(
+            tally.clause(),
+            Some("contracts: 2 of 2 honoured".to_owned())
+        );
         assert_eq!(tally.failed(), 0);
     }
 
