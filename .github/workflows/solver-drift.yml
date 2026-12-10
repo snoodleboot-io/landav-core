@@ -39,7 +39,7 @@ jobs:
     name: pinned KoAT2 vs. latest
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Parsed rather than grepped: the pin is a value in a workflow file, and
       # a drift check that silently compares against an empty string because

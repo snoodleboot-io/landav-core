@@ -18,7 +18,7 @@ jobs:
     name: fmt, clippy, test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # rust-toolchain.toml pins the version; this action honours it.
       - uses: dtolnay/rust-toolchain@stable
@@ -64,7 +64,7 @@ jobs:
     name: native engine vs. KoAT2
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # rust-toolchain.toml pins the version; this action honours it.
       - uses: dtolnay/rust-toolchain@stable
@@ -96,7 +96,7 @@ jobs:
     name: no entitlement logic in core
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # landav-core is Apache-2.0 and must contain no licence or entitlement
       # checks — not stubbed, not feature-gated, absent. See docs/EDITIONS.md.
