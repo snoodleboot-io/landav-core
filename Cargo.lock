@@ -533,6 +533,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "landav-compare"
+version = "0.0.0"
+dependencies = [
+ "landav-bound",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "landav-engine"
 version = "0.0.0"
 dependencies = [
