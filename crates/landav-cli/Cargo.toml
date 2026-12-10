@@ -14,6 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 landav-bound = { workspace = true }
+landav-compare = { workspace = true }
 landav-calibrate = { workspace = true }
 # The lowering, for `--coverage`. Language-neutral: `landav-its` owns the
 # refusal vocabulary and the coverage report, `landav-python` owns the

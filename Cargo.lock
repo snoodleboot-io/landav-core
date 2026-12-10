@@ -520,6 +520,7 @@ dependencies = [
  "clap",
  "landav-bound",
  "landav-calibrate",
+ "landav-compare",
  "landav-engine",
  "landav-fdk",
  "landav-its",
