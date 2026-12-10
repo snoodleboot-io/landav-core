@@ -86,6 +86,10 @@
 // the eventual extraction is a move rather than a redesign.
 
 pub mod analysis;
+pub mod cost_contract;
+pub mod cost_declaration;
+pub mod cost_expression;
+pub mod cost_expression_error;
 pub mod finding;
 pub mod location;
 pub mod lowered_function;

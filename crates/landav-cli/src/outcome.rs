@@ -40,6 +40,20 @@ pub enum Outcome {
     Clean,
     /// Analysis ran and at least one rule fired against the analysed code.
     Findings,
+    /// A `@cost` declaration did not pass. `LAN-9`.
+    ///
+    /// Distinct from [`Outcome::Findings`] although it shares that code. A
+    /// rule firing says the tool recognised a pattern; a failed contract says
+    /// a bound **the author declared** was not established, which is a
+    /// different statement with a different audience and the most specific
+    /// thing a run can say about a function. Reporting it as a rule firing
+    /// would be accurate about the exit code and wrong about what happened.
+    ///
+    /// It covers the refusals as well as the violations - an unreadable
+    /// declaration, a partial bound, an undecided comparison. A declaration
+    /// nobody could check is a declaration nobody should trust, and the
+    /// per-function `contract.verdict` says which of the four it was.
+    ContractViolated,
     /// Analysis ran but could not discharge every assumption: a bound exists
     /// for some unit only as a partial result carrying blame.
     ///
@@ -69,6 +83,7 @@ impl Outcome {
         match self {
             Self::Clean => "clean",
             Self::Findings => "findings",
+            Self::ContractViolated => "contract-violated",
             Self::Inconclusive => "inconclusive",
             Self::NothingAnalysed => "nothing-analysed",
             Self::Failed => "failed",
@@ -95,6 +110,7 @@ impl Outcome {
         match self {
             Self::Clean => ExitCode::Clean,
             Self::Findings => ExitCode::Findings,
+            Self::ContractViolated => ExitCode::Findings,
             Self::Inconclusive => ExitCode::Findings,
             Self::NothingAnalysed => ExitCode::ToolError,
             Self::Failed => ExitCode::ToolError,
