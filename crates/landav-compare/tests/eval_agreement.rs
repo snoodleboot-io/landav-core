@@ -70,6 +70,10 @@ fn rays() -> Vec<Ray> {
         ("m grows, n=2", |t| (2, t)),
         ("m grows, n=16", |t| (16, t)),
         ("both grow", |t| (t, t)),
+        // Unequal speeds, for `LAN-137`: a term outside the hull of a
+        // maximum's arms can escape along a ray the diagonal misses.
+        ("m = n^2", |t| (t, t * t)),
+        ("n = m^2", |t| (t * t, t)),
     ]
 }
 
@@ -104,6 +108,7 @@ fn pool() -> Vec<(&'static str, Bound)> {
     let log = |x: &Bound| Bound::log(b(2), x.clone());
     let exp = |x: &Bound| Bound::pow(b(2), x.clone());
     let nm = Bound::prod([n.clone(), m.clone()]);
+    let pow = |x: &Bound, k: usize| Bound::prod(std::iter::repeat_n(x.clone(), k));
     vec![
         ("1", Bound::one()),
         ("n", n.clone()),
@@ -138,6 +143,28 @@ fn pool() -> Vec<(&'static str, Bound)> {
         ("log n + m", Bound::sum([log(&n), m.clone()])),
         ("2^n", exp(&n)),
         ("2^n * m", Bound::prod([exp(&n), m.clone()])),
+        // `LAN-137`: maxima whose arms cover a term only together, and the
+        // terms on and just off the segment between them.
+        //
+        // Not here: an arm that is a large constant at the held value, such as
+        // `n^2 + m^2` or `max(n, log^4 m)` at `m = 16`. Against `n` the ratio
+        // climbs from `3/256` towards `1` inside the walk and reads as a run
+        // away though it is bounded by one - a miss of the detector's, which
+        // fails every coverage claim beside such an arm, right or wrong.
+        ("n^3", pow(&n, 3)),
+        ("n^2*m", Bound::prod([pow(&n, 2), m.clone()])),
+        ("n^2*m^2", Bound::prod([pow(&n, 2), pow(&m, 2)])),
+        ("max(n^2, m^2)", Bound::max_of([pow(&n, 2), pow(&m, 2)])),
+        ("max(n^3, m^3)", Bound::max_of([pow(&n, 3), pow(&m, 3)])),
+        (
+            "max(n^3, n*m^2)",
+            Bound::max_of([pow(&n, 3), Bound::prod([n.clone(), pow(&m, 2)])]),
+        ),
+        ("log n * log m", Bound::prod([log(&n), log(&m)])),
+        (
+            "max(log^2 n, log^2 m)",
+            Bound::max_of([pow(&log(&n), 2), pow(&log(&m), 2)]),
+        ),
     ]
 }
 

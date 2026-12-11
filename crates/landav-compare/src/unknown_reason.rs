@@ -79,12 +79,18 @@ pub enum UnknownReason {
     /// `n*m` is at most `max(n, m)^2`, which is `max(n^2, m^2)` - and neither
     /// `n^2` nor `m^2` dominates `n*m` on its own. Reporting the term as
     /// uncovered would make the comparison *incomparable*, a proved negative
-    /// result, on a pair that is ordered. Deciding it needs polytope
-    /// containment rather than a search for one covering monomial, which
-    /// `LAN-137` carries; until then it refuses.
+    /// result, on a pair that is ordered.
+    ///
+    /// Since `LAN-137` that case is decided, by [`crate::hull`]: a term whose
+    /// exponent vector lies between two members' is covered, and a product of
+    /// variables outside the segment of exactly two is not. What still lands
+    /// here is the rest - a term that needs three or more members together
+    /// (`n*m*k` under `max(n^3, m^3, k^3)`), or one outside the segment where
+    /// a logarithm moves with its variable and the geometry no longer decides.
     #[error(
-        "no single term covers this one and the maximum of the others may, \
-         which needs a containment test this release does not have"
+        "no single term covers this one, and no two together do; the maximum \
+         of three or more may, or a logarithm may, and this comparator does \
+         not search that far"
     )]
     MaybeUnderTheMaximum,
     /// An exponential of a logarithm of another base.

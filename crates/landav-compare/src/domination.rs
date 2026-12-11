@@ -114,8 +114,11 @@ fn compare_expanded(left: &Expanded, right: &Expanded, budget: ExpansionBudget) 
 /// term as uncovered would make [`compare_expanded`] return
 /// [`Comparison::Incomparable`] - a *proved* negative result, which
 /// `landav-cli` turns into a contract violation - on a pair that is in fact
-/// ordered. So an uncovered verdict needs [`Monomial::escapes`] to prove it,
-/// and otherwise refuses. `LAN-137`.
+/// ordered. So a term no member covers is first offered to
+/// [`crate::hull::under_the_maximum`], which proves coverage by the maximum
+/// when the term's exponent vector lies under a convex combination of two
+/// members'; an uncovered verdict still needs [`Monomial::escapes`] to prove
+/// it, and anything neither proves refuses. `LAN-137`.
 fn uncovered<'a>(
     these: &'a [Monomial],
     those: &[Monomial],
@@ -138,7 +141,12 @@ fn uncovered<'a>(
             }
         }
 
-        if covered {
+        // No member covers it alone; the maximum of them may. Asked before an
+        // undecided member is held against the term, because the proof uses
+        // none of the member comparisons: covered is covered, whatever one
+        // pair could not decide. See `crate::hull` for why it is a proof.
+        // `LAN-137`.
+        if covered || crate::hull::under_the_maximum(this, those) {
             continue;
         }
         if let Some(why) = undecided {
@@ -150,7 +158,7 @@ fn uncovered<'a>(
         // monomials, and `n*m` lies under `max(n^2, m^2)` without lying under
         // either arm. So this may only be reported uncovered on a proof.
         // `LAN-137`.
-        if this.escapes(those) {
+        if this.escapes(those) || crate::hull::escapes_the_pair(this, those) {
             return Ok(Some(this));
         }
         held = held.or(Some(UnknownReason::MaybeUnderTheMaximum));

@@ -165,15 +165,13 @@ fn a_term_under_a_maximum_is_not_reported_incomparable() {
         Bound::prod([m.clone(), m.clone()]),
     ]);
 
-    for verdict in [compare(&nm, &maxsq), compare(&maxsq, &nm)] {
-        assert!(
-            !matches!(verdict, landav_compare::Comparison::Incomparable(_)),
-            "a containment gap must not read as a proved negative: {verdict:?}"
-        );
-    }
-    // The declaration holds, so it must not be reported as violated. The
-    // comparator cannot yet prove it does, so it refuses.
-    assert!(!compare(&nm, &maxsq).is_decided());
+    // The declaration holds, and since the containment test it is proved to:
+    // `n*m` lies on the segment between `n^2` and `m^2`, at lambda = 1/2.
+    assert_eq!(
+        compare(&nm, &maxsq),
+        landav_compare::Comparison::DominatedBy
+    );
+    assert_eq!(compare(&maxsq, &nm), landav_compare::Comparison::Dominates);
 
     // The proof that is available is still used: a strictly larger power in
     // one variable settles it, whatever the other exponents are.
@@ -692,12 +690,33 @@ fn a_logarithm_of_a_power_cancels_at_any_depth_of_the_nest() {
     assert_eq!(compare(&log(&log(&exp(&n))), &log(&n)), Comparison::Equal);
 
     // Three levels down, what is left is `log(log n)` - genuinely two deep on
-    // both sides, and a componentwise comparison over the polylog stratum
-    // treats atoms as independent, which `log n` and `log(log n)` are not. So
-    // this still refuses. Normalising was never about deciding this pair: it
-    // was about the *depth* not being wrong, because a wrong depth is what let
-    // the rates publish a false negative.
-    assert!(!compare(&log(&log(&log(&exp(&n)))), &log(&log(&n))).is_decided());
+    // both sides. The member comparison still refuses a nested logarithm,
+    // because it treats atoms as independent and `log n` and `log(log n)` are
+    // not. But this is the *same* monomial on both sides, and since `LAN-137`
+    // the containment test settles that without reading the atoms' growth at
+    // all: each side's exponent vector is the other's, and that needs only
+    // every atom to be at least one. So it is `Equal`, which it always was.
+    // Normalising was never about deciding this pair: it was about the
+    // *depth* not being wrong, because a wrong depth is what let the rates
+    // publish a false negative.
+    assert_eq!(
+        compare(&log(&log(&log(&exp(&n)))), &log(&log(&n))),
+        Comparison::Equal
+    );
+    // Where the atoms differ the dependence matters, and containment cannot
+    // see it: `log n` against `log(log n)` must still never be called
+    // incomparable or ordered the wrong way.
+    for (left, right) in [(log(&n), log(&log(&n))), (log(&log(&n)), log(&n))] {
+        let verdict = compare(&left, &right);
+        assert!(
+            !matches!(verdict, Comparison::Incomparable(_) | Comparison::Equal),
+            "{verdict:?}"
+        );
+    }
+    assert!(!matches!(
+        compare(&log(&log(&n)), &log(&n)),
+        Comparison::Dominates
+    ));
 }
 
 #[test]
