@@ -92,6 +92,39 @@ jobs:
           LANDAV_REQUIRE_SOLVERS: "1"
         run: cargo test -p landav-engine --test differential
 
+  # Every complete bound on the fixture corpus is *run*, and a run that takes
+  # more steps than its bound allows fails the build. Soundness is the one
+  # metric whose target is zero: a bound the code can exceed is the bug that
+  # invalidates the product. `LAN-149`.
+  #
+  # `--strict`: a fixture the oracle cannot drive fails rather than quietly
+  # dropping out of the check. `--exact-met`: an `exact` bound must be met at
+  # every input, which is what catches the oracle itself counting low.
+  soundness:
+    name: soundness oracle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # rust-toolchain.toml pins the version; this action honours it.
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Pinned: the oracle executes the corpus, so the interpreter is an input.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: The oracle's own tests
+        run: python3 -I tools/soundness/test_oracle.py
+
+      - name: Check the fixture corpus
+        run: |
+          cargo build --release -p landav-cli
+          ./target/release/landav check tools/soundness/corpus --json > soundness-run.json
+          python3 -I tools/soundness/oracle.py soundness-run.json --strict --exact-met
+
   edition-boundary:
     name: no entitlement logic in core
     runs-on: ubuntu-latest
