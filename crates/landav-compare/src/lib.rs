@@ -66,6 +66,7 @@ pub mod expansion;
 pub mod expansion_budget;
 pub mod growth;
 pub mod hardy_level;
+pub mod hull;
 pub mod monomial;
 pub mod monomial_order;
 pub mod rate;
