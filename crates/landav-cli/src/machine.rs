@@ -741,6 +741,18 @@ pub struct Function {
     /// `null` is not zero. A consumer that treats a missing bound as a cheap
     /// function has inverted the whole point of the tool.
     pub bound: Option<String>,
+    /// `bound` as a term, in the versioned DAG form of
+    /// [`landav_bound::BoundWire`], so a consumer can **evaluate** it rather
+    /// than parse the rendering. `LAN-149`; a new field, no bump.
+    ///
+    /// The soundness oracle (`tools/soundness/oracle.py`) is the consumer it
+    /// was added for: it evaluates this at the inputs it ran the function on.
+    /// A variable is named exactly as `bound` names it, `len(items)` included.
+    ///
+    /// Absent when there is no bound, and when the bound is too large for the
+    /// wire form; `bound` is still present in that case.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bound_term: Option<landav_bound::BoundWire>,
     /// `"exact"`, `"upper"`, `"partial"`, or `null` when there is no bound.
     ///
     /// `"partial"` means the bound is real but mentions regions that were not
@@ -908,6 +920,10 @@ impl Collector {
         // about a function the toolchain refused is decided once, in
         // `crate::derived`, so the text and this cannot drift apart.
         let derived = crate::derived::cost_of(function, lowered.is_ok(), records);
+        let bound_term = derived
+            .as_ref()
+            .and_then(landav_engine::TripCount::bound)
+            .and_then(|bound| bound.to_wire().ok());
         let (bound, kind, exact_outside, holes) = derived.as_ref().map_or_else(
             || (None, None, false, Vec::new()),
             |cost| {
@@ -996,6 +1012,7 @@ impl Collector {
             lowered: lowered.is_ok(),
             body: function.body().tag(),
             bound,
+            bound_term,
             bound_kind: kind,
             exact_outside_holes: exact_outside,
             holes,
