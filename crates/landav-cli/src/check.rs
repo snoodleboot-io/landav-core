@@ -456,6 +456,7 @@ fn analyse(
     };
 
     if let Some(sink) = collected {
+        let (trivial_functions, lowered_with_body, coverage_percent_with_body) = sink.bodies();
         // Emitted after the outcome is decided, so the JSON can carry the same
         // verdict the exit code does. A consumer must never have to infer one
         // from the other.
@@ -468,6 +469,9 @@ fn analyse(
                 lowered: coverage.lowered(),
                 analysed,
                 coverage_percent: coverage.percent(),
+                trivial_functions,
+                lowered_with_body,
+                coverage_percent_with_body,
                 trust: derivation.trust.to_string(),
                 signature_overrides: machine::overrides_of(pack.as_ref()),
                 skipped_directories: walk

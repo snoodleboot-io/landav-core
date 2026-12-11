@@ -59,6 +59,10 @@ struct FunctionView {
     bound_kind: Option<String>,
     #[serde(default)]
     holes: Vec<HoleView>,
+    /// `docstring`, `pass`, `ellipsis` or `statements`; absent from a run
+    /// made before `LAN-136`, which is why it is optional and never defaulted.
+    #[serde(default)]
+    body: Option<String>,
 }
 
 /// The slice of a hole this module reads.
@@ -86,6 +90,16 @@ pub struct Picture {
     /// The table the backlog is prioritised from: a function here is one
     /// change away from a complete bound, and the construct says which.
     pub sole_blockers: BTreeMap<String, usize>,
+    /// Exact functions whose body does something when run. `LAN-136`.
+    ///
+    /// The `exact` figure to read progress from: the plain count includes
+    /// every `@overload` stub, protocol and `pass`, whose `0` is correct and
+    /// proves nothing about the analysis. `null` for a run made before the
+    /// body was recorded - not zero, because nothing is known.
+    pub exact_with_body: Option<usize>,
+    /// Exact functions whose body does nothing, by shape: `docstring`,
+    /// `pass`, `ellipsis`. Empty when [`Self::exact_with_body`] is `null`.
+    pub exact_without_body: BTreeMap<String, usize>,
 }
 
 impl Picture {
@@ -94,9 +108,28 @@ impl Picture {
             functions: functions.len(),
             ..Self::default()
         };
+        // Known only if every function says; one missing `body` means the run
+        // predates the field and any count would be a guess.
+        let bodies_known = functions.iter().all(|function| function.body.is_some());
+        if bodies_known {
+            picture.exact_with_body = Some(0);
+        }
         for function in functions {
             let kind = function.bound_kind.as_deref().unwrap_or(NO_BOUND);
             *picture.by_kind.entry(kind.to_owned()).or_default() += 1;
+            if kind == "exact"
+                && bodies_known
+                && let Some(body) = function.body.as_deref()
+            {
+                if body == "statements" {
+                    picture.exact_with_body = picture.exact_with_body.map(|n| n + 1);
+                } else {
+                    *picture
+                        .exact_without_body
+                        .entry(body.to_owned())
+                        .or_default() += 1;
+                }
+            }
             picture.holes += function.holes.len();
             for hole in &function.holes {
                 *picture
@@ -315,9 +348,12 @@ pub fn summary_of(path: &Path) -> Result<String, ToolError> {
     let run = read(path)?;
     let picture = Picture::of(&run.functions);
     Ok(format!(
-        "{} functions, {} exact, {} holes",
+        "{} functions, {} exact{}, {} holes",
         thousands(picture.functions),
         thousands(picture.kind("exact")),
+        picture
+            .exact_with_body
+            .map_or_else(String::new, |n| format!(" ({} with a body)", thousands(n))),
         thousands(picture.holes)
     ))
 }
@@ -406,6 +442,34 @@ fn row(label: &str, before: usize, after: usize) -> String {
     )
 }
 
+/// The label the `LAN-136` line is indented under `exact` with.
+const WITH_BODY: &str = "  with a body";
+
+/// What a count that a run did not record is printed as. Never `0`.
+const NOT_RECORDED: &str = "unknown";
+
+fn with_body_single(value: Option<usize>) -> String {
+    format!(
+        "  {WITH_BODY:<28} {:>9}\n",
+        value.map_or_else(|| NOT_RECORDED.to_owned(), thousands)
+    )
+}
+
+/// The delta column is left blank when either side is unknown: a difference
+/// against a count nobody recorded is not a number.
+fn with_body_row(before: Option<usize>, after: Option<usize>) -> String {
+    let show = |value: Option<usize>| value.map_or_else(|| NOT_RECORDED.to_owned(), thousands);
+    let delta = before
+        .zip(after)
+        .map_or_else(String::new, |(b, a)| signed(b, a));
+    format!(
+        "  {WITH_BODY:<28} {:>9} {:>9} {:>8}\n",
+        show(before),
+        show(after),
+        delta
+    )
+}
+
 fn single(label: &str, value: usize) -> String {
     format!("  {label:<28} {:>9}\n", thousands(value))
 }
@@ -430,8 +494,21 @@ fn render_picture(picture: &Picture) -> String {
     let mut out = String::new();
     for kind in ["exact", "partial", "upper", NO_BOUND] {
         out.push_str(&single(kind, picture.kind(kind)));
+        if kind == "exact" {
+            out.push_str(&with_body_single(picture.exact_with_body));
+        }
     }
     out.push_str(&single("holes", picture.holes));
+    if !picture.exact_without_body.is_empty() {
+        out.push_str("\nexact with no body\n");
+        for (shape, count) in
+            keys_by_after(&picture.exact_without_body, &picture.exact_without_body)
+                .into_iter()
+                .filter_map(|key| picture.exact_without_body.get_key_value(key))
+        {
+            out.push_str(&single(shape, *count));
+        }
+    }
     out.push_str("\nholes by construct\n");
     for (construct, count) in
         keys_by_after(&picture.holes_by_construct, &picture.holes_by_construct)
@@ -499,6 +576,12 @@ fn render_delta(delta: &Delta) -> String {
     ));
     for kind in ["exact", "partial", "upper", NO_BOUND] {
         out.push_str(&row(kind, delta.before.kind(kind), delta.after.kind(kind)));
+        if kind == "exact" {
+            out.push_str(&with_body_row(
+                delta.before.exact_with_body,
+                delta.after.exact_with_body,
+            ));
+        }
     }
     out.push_str(&row("holes", delta.before.holes, delta.after.holes));
     out.push_str("\nholes by construct\n");
@@ -617,7 +700,59 @@ mod tests {
                     construct: (*construct).to_owned(),
                 })
                 .collect(),
+            body: None,
         }
+    }
+
+    fn bodied(kind: Option<&str>, body: &str, line: u32) -> FunctionView {
+        FunctionView {
+            body: Some(body.to_owned()),
+            ..function("f", line, kind, &[])
+        }
+    }
+
+    /// `LAN-136`: exact functions are counted both ways, and a stub's shape
+    /// is kept, so the classification the ticket measured by script is the
+    /// tool's own.
+    #[test]
+    fn exact_is_counted_with_and_without_a_body() {
+        let picture = Picture::of(&[
+            bodied(Some("exact"), "statements", 1),
+            bodied(Some("exact"), "pass", 2),
+            bodied(Some("exact"), "ellipsis", 3),
+            bodied(Some("exact"), "ellipsis", 4),
+            bodied(Some("exact"), "docstring", 5),
+            // Not exact, so in neither count whatever its body.
+            bodied(Some("partial"), "statements", 6),
+            bodied(None, "pass", 7),
+        ]);
+        assert_eq!(picture.kind("exact"), 5);
+        assert_eq!(picture.exact_with_body, Some(1));
+        assert_eq!(
+            picture.exact_without_body,
+            BTreeMap::from([
+                ("docstring".to_owned(), 1),
+                ("ellipsis".to_owned(), 2),
+                ("pass".to_owned(), 1),
+            ])
+        );
+    }
+
+    /// A run from before the field existed has no with-a-body count, and says
+    /// so rather than reporting `0`, which would read as "every exact function
+    /// is a stub".
+    #[test]
+    fn a_run_without_bodies_has_no_with_a_body_count() {
+        let picture = Picture::of(&[
+            function("a", 1, Some("exact"), &[]),
+            bodied(Some("exact"), "statements", 2),
+        ]);
+        assert_eq!(picture.exact_with_body, None);
+        assert!(picture.exact_without_body.is_empty());
+        assert!(render_picture(&picture).contains("unknown"));
+        // And a delta against the unknown side is left blank, not `+3`.
+        let row = with_body_row(None, Some(3));
+        assert!(row.contains(NOT_RECORDED) && !row.contains('+'), "{row}");
     }
 
     #[test]

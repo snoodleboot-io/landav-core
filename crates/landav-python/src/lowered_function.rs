@@ -3,7 +3,7 @@
 
 use landav_its::SourceProgram;
 
-use crate::cost_declaration::CostDeclaration;
+use crate::{body::Body, cost_declaration::CostDeclaration};
 
 use crate::location::Location;
 
@@ -53,6 +53,13 @@ pub struct LoweredFunction {
     /// driver, which is the only place that has the derived bound to compare
     /// it against.
     declared: Option<CostDeclaration>,
+    /// What the body holds after its docstring. `LAN-136`.
+    ///
+    /// A fact about the source, carried for the same reason [`Self::declared`]
+    /// is: the driver counts it, and this is the type that says what the
+    /// source held. Defaults to [`Body::Statements`], the reading that can
+    /// never make a stub count look larger than it is.
+    body: Body,
 }
 
 impl LoweredFunction {
@@ -76,6 +83,7 @@ impl LoweredFunction {
             overridden_in_module,
             collection_fields,
             declared: None,
+            body: Body::Statements,
         }
     }
 
@@ -89,6 +97,19 @@ impl LoweredFunction {
     pub fn with_declaration(mut self, declared: Option<CostDeclaration>) -> Self {
         self.declared = declared;
         self
+    }
+
+    /// Records what the body holds. `LAN-136`.
+    #[must_use]
+    pub const fn with_body(mut self, body: Body) -> Self {
+        self.body = body;
+        self
+    }
+
+    /// What the body holds after its docstring. `LAN-136`.
+    #[must_use]
+    pub const fn body(&self) -> Body {
+        self.body
     }
 
     /// The `@cost` declaration this function carries. `LAN-9`.

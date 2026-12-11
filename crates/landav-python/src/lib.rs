@@ -86,6 +86,7 @@
 // the eventual extraction is a move rather than a redesign.
 
 pub mod analysis;
+pub mod body;
 pub mod cost_contract;
 pub mod cost_declaration;
 pub mod cost_expression;
@@ -115,6 +116,7 @@ mod syntax;
 
 pub use crate::{
     analysis::{ModuleAnalysis, analyze_module, analyze_module_with, analyze_source},
+    body::Body,
     finding::Finding,
     location::Location,
     lowered_function::LoweredFunction,
