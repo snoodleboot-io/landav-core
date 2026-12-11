@@ -105,6 +105,14 @@ pub struct Summary {
     /// functions - which is not the same as zero percent and must not be
     /// reported as it.
     ///
+    /// **The denominator is every function met, stubs included.** A `def`
+    /// whose body is only `pass`, `...` or a docstring lowers trivially, so a
+    /// tree dense in `@overload` stubs and protocols scores higher here for
+    /// reasons that have nothing to do with the analysis. Left as it was,
+    /// because a gate already thresholds on it; the stub-free figure is
+    /// [`Self::coverage_percent_with_body`], and a reader comparing two trees
+    /// wants that one. `LAN-136`.
+    ///
     /// **Over the files that could be read.** A file the frontend cannot parse
     /// contributes no functions to either count, so where
     /// [`Self::unreadable_files`] is non-zero this *overstates* coverage of the
@@ -115,6 +123,23 @@ pub struct Summary {
     /// acts on. A gate thresholding on this number should read it beside
     /// `unreadable_files`. `LAN-82`.
     pub coverage_percent: Option<u32>,
+    /// Functions whose body does nothing when run: only `pass`, `...`, or a
+    /// docstring. `LAN-136`; a new field, no bump.
+    ///
+    /// They are in [`Self::functions`] and in every count above, and their
+    /// bounds are correct - an empty body does cost nothing. Counted apart
+    /// because on a venv corpus they were 60% of the functions with an exact
+    /// bound, and a headline that moves with stub density misreports progress.
+    /// Each function's own shape is its `body`.
+    pub trivial_functions: usize,
+    /// Of the functions with a body - [`Self::functions`] less
+    /// [`Self::trivial_functions`] - how many lowered. `LAN-136`.
+    pub lowered_with_body: usize,
+    /// `lowered_with_body / (functions - trivial_functions)`, floored as
+    /// [`Self::coverage_percent`] is, and `null` when every function was a
+    /// stub or there were none. The coverage figure to compare across trees.
+    /// `LAN-136`.
+    pub coverage_percent_with_body: Option<u32>,
     /// Which annotations this run read a collection's length from:
     /// `"protocol"` or `"concrete"`.
     ///
@@ -680,6 +705,15 @@ pub struct Function {
     /// `lowered: false` never carries an `"exact"` or `"upper"` bound; the
     /// reasons it did not lower are in `refused`.
     pub lowered: bool,
+    /// What the body holds after its docstring: `"docstring"` (nothing),
+    /// `"pass"`, `"ellipsis"`, or `"statements"`. The first three are a body
+    /// that does nothing when run, and are what `summary.trivial_functions`
+    /// counts. `LAN-136`; a new field, no bump.
+    ///
+    /// `"ellipsis"` is the `@overload` and protocol spelling, and the one to
+    /// watch: a caller composing such a stub's `0` in place of the real
+    /// method's cost is how an exact bound went unsound under `LAN-124`.
+    pub body: &'static str,
     /// What this function's bound is **believed on**, for the variables it
     /// actually mentions.
     ///
@@ -960,6 +994,7 @@ impl Collector {
             line: at.line(),
             column: at.column(),
             lowered: lowered.is_ok(),
+            body: function.body().tag(),
             bound,
             bound_kind: kind,
             exact_outside_holes: exact_outside,
@@ -968,6 +1003,31 @@ impl Collector {
             resource,
             contract,
         });
+    }
+
+    /// The `LAN-136` counts for [`Summary`]: trivial functions, functions with
+    /// a body that lowered, and the coverage percentage over those.
+    ///
+    /// Read off the records rather than kept as a second tally, so the summary
+    /// and the per-function `body` fields cannot disagree.
+    #[must_use]
+    pub fn bodies(&self) -> (usize, usize, Option<u32>) {
+        let trivial = self
+            .functions
+            .iter()
+            .filter(|function| function.body != "statements")
+            .count();
+        let with_body = self.functions.len() - trivial;
+        let lowered = self
+            .functions
+            .iter()
+            .filter(|function| function.body == "statements" && function.lowered)
+            .count();
+        // Floored, never rounded up, for the reason `Coverage::percent` gives:
+        // `100` is a claim of completeness.
+        let percent = (with_body > 0)
+            .then(|| u32::try_from(lowered.saturating_mul(100) / with_body).unwrap_or(100));
+        (trivial, lowered, percent)
     }
 
     /// Record a path the tool could not analyse.

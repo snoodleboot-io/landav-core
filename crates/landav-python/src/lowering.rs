@@ -1093,6 +1093,7 @@ fn lower_function(
         collection_fields,
     )
     .with_declaration(declared)
+    .with_body(crate::body::Body::of(function.body))
 }
 
 // ---------------------------------------------------------------------------
